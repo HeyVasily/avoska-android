@@ -2,6 +2,8 @@ package app.avoska.engine
 
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
+import app.avoska.diagnostics.LogNotice
+import app.avoska.diagnostics.TransferProblem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -92,6 +94,8 @@ internal data class TransferPlan(val files: List<TransferFile>, val complete: Bo
 internal interface TransferBackend {
     fun gate(request: TransferRequest): TransferPause?
     fun freeBytes(): Long
+    /** Whether a run of [request] may download now; otherwise it only sends changes. */
+    fun mayDownload(request: TransferRequest): Boolean = true
     /** Bytes still needed, accounting for known staging. Zero if the plan is not known yet. */
     fun estimate(request: TransferRequest): Long
     fun select(ref: FileRef)
@@ -172,6 +176,9 @@ internal interface TransferBackend {
 
 /** A change whose destination Syncthing never announces, so no attempt can send it. */
 class UnsendableChange : Exception("Syncthing never sends a file or folder of this name")
+
+/** A change with nothing left to send, which has ended already. */
+class ChangeDone : Exception("Nothing is left to send of the change")
 
 /**
  * The user's last Stop or Pause, of a transfer of [kind]. No automatic run starts while it holds: a
@@ -258,7 +265,7 @@ internal class Transfers(
     private var lastId = 0L
     private var cancelledStart: Pair<TransferRequest, TransferResult>? = null
     /** Why the running transfer fails, for the log, where its result does not say. */
-    @Volatile private var problem: String? = null
+    @Volatile private var problem: TransferProblem? = null
     /** An automatic run was deferred, and the log says so, since the last run started. */
     private var deferred = false
     private var updatesEnabled = true
@@ -374,7 +381,10 @@ internal class Transfers(
             if (active == null || active.request.kind == SyncKind.UPDATE) {
                 mutable.value = mutable.value.copy(failure = SyncFailure.OUT_OF_SPACE)
             }
-            DiagnosticLog.info("${DiagnosticText.transfer(request.kind)} failed: not enough free space for $estimate bytes")
+            DiagnosticLog.info(
+                "${DiagnosticText.transfer(request.kind)} failed: not enough free space for $estimate bytes",
+                LogNotice(LogNotice.Kind.STOPPED, LogNotice.subject(request.kind), LogNotice.Reason.NO_SPACE),
+            )
             return null
         }
         val previous = mutable.value
@@ -422,10 +432,11 @@ internal class Transfers(
         } else {
             scheduled = pending
             scheduledId = previousId
+            val failure = if (scheduledNow) SyncFailure.OTHER else SyncFailure.REFUSED
             // A refused resume keeps the paused transfer shown, so it can be resumed again.
             mutable.value = if (active == null && pending == null && waitingSync.value == null && previous.phase != TransferPhase.PAUSED) {
-                TransferState(failure = SyncFailure.OTHER)
-            } else previous.copy(failure = SyncFailure.OTHER)
+                TransferState(failure = failure)
+            } else previous.copy(failure = failure)
         }
         val scheduling = when {
             accepted -> "scheduled"
@@ -885,7 +896,7 @@ internal class Transfers(
             throw e
         } catch (e: Exception) {
             backend.report(e)
-            problem = DiagnosticText.reason(e)
+            problem = TransferProblem(e)
             result = instruction(run) ?: gate(run)?.let { TransferResult.Paused(it) }
                 ?: TransferResult.Failed(SyncFailure.OTHER)
         } finally {
@@ -899,7 +910,7 @@ internal class Transfers(
                     }
                 } catch (e: Exception) {
                     backend.report(e)
-                    problem = DiagnosticText.reason(e)
+                    problem = TransferProblem(e)
                     if (result is TransferResult.Finished) result = TransferResult.Failed(SyncFailure.OTHER)
                 } finally {
                     try {
@@ -909,7 +920,7 @@ internal class Transfers(
                         if (run.holdTaken) backend.release()
                     } catch (e: Exception) {
                         backend.report(e)
-                        problem = DiagnosticText.reason(e)
+                        problem = TransferProblem(e)
                         if (result is TransferResult.Finished) result = TransferResult.Failed(SyncFailure.OTHER)
                     } finally {
                         synchronized(lock) {
@@ -1118,6 +1129,8 @@ internal class Transfers(
                 withContext(NonCancellable) { backend.startChange(change).also { run.change = change to it } }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: ChangeDone) {
+                continue
             } catch (e: Exception) {
                 backend.report(e)
                 DiagnosticLog.info("$label could not send a change from the phone: ${DiagnosticText.reason(e)}")
@@ -1141,7 +1154,7 @@ internal class Transfers(
                     cancelChange(run)
                     continue@sending
                 }
-                progress = backend.changeProgress(id)
+                progress = changeProgress(run, change, id)
                 if (progress.state != "running") break
                 val now = nowMillis()
                 // Without its computer the change waits for the connection, not for progress.
@@ -1177,13 +1190,33 @@ internal class Transfers(
     private suspend fun cancelChange(run: Run, timedOut: Boolean = false): ChangeProgress? {
         val (change, id) = run.change ?: return null
         return withContext(NonCancellable) {
-            backend.cancelChange(id)
+            try {
+                backend.cancelChange(id)
+            } catch (e: Exception) {
+                // The change has ended all the same, and may even be applied: its progress says how.
+                backend.report(e)
+            }
+            var progress = changeProgress(run, change, id)
             run.change = null
-            var progress = backend.changeProgress(id)
             if (timedOut && progress.state == "cancelled") progress = progress.copy(state = "failed", reason = "no-confirmation")
             backend.changeEnded(change, progress)
             progress
         }
+    }
+
+    /**
+     * The progress of [run]'s [change]. Without an answer Syncthing has stopped, perhaps over
+     * the change, whose end is then unknown: it counts as a failure, so that automatic runs do not stop
+     * Syncthing with it again and again.
+     */
+    private suspend fun changeProgress(run: Run, change: PhoneChange, id: String): ChangeProgress = try {
+        backend.changeProgress(id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        run.change = null
+        withContext(NonCancellable) { backend.changeEnded(change, ChangeProgress("failed", reason = "syncthing-stopped")) }
+        throw e
     }
 
     private suspend fun execute(run: Run): TransferResult {
@@ -1195,9 +1228,13 @@ internal class Transfers(
             val priorities = synchronized(lock) { run.priorities }
             val read = awaitSelected(run.request) { backend.plan(run.request) } ?: return TransferResult.Stopped
             // A Download now plans its refs whether selected or not; deselected files are dropped here,
-            // and so are the files of a class this pass does not carry now.
-            val plan = read.files.filter { backend.isKept(it.ref) && permitted(run, it, priorities) }.sortedBy { file ->
+            // and so are the files of a class this pass does not carry now, or all on low storage.
+            val mayDownload = backend.mayDownload(run.request)
+            val plan = read.files.filter { mayDownload && backend.isKept(it.ref) && permitted(run, it, priorities) }.sortedBy { file ->
                 priorities.indexOfFirst { inside(file.ref, it) }.takeIf { it >= 0 } ?: priorities.size
+            }
+            if (!mayDownload && read.files.isNotEmpty()) {
+                DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} downloads nothing: storage is low", LogNotice.REPORT_ONLY)
             }
             run.folders = plan.mapTo(mutableSetOf()) { it.ref.folderId } - run.stalled
             interruption(run)?.let { return it }
@@ -1205,8 +1242,8 @@ internal class Transfers(
                 // A folder that could not be read may have files left: look again, and never call that finished.
                 if (!read.complete) {
                     if (++incompleteReads >= MAX_READ_ATTEMPTS) {
-                        problem = "a folder could not be read"
-                        return TransferResult.Failed(SyncFailure.OTHER)
+                        problem = TransferProblem("a folder could not be read")
+                        return TransferResult.Failed(SyncFailure.LIST_UNREAD)
                     }
                     waitForChange(run)
                     continue
@@ -1250,7 +1287,7 @@ internal class Transfers(
                 clearActiveBatch()
                 if (needsReplan(run, priorities, files)) continue
                 backend.report(e)
-                problem = DiagnosticText.reason(e)
+                problem = TransferProblem(e)
                 if (++startFailures >= MAX_START_ATTEMPTS) return TransferResult.Failed(SyncFailure.OTHER)
                 continue
             }
@@ -1286,7 +1323,10 @@ internal class Transfers(
             val stalled = run.request.kind == SyncKind.UPDATE && nowMillis() - progressAt >= CONNECTION_TIMEOUT_MILLIS
             if (stalled) {
                 run.stalled += batch.folder
-                DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} set a folder aside: no computer sent its files for 5 minutes")
+                DiagnosticLog.info(
+                    "${DiagnosticText.transfer(run.request.kind)} set a folder aside: no computer sent its files for 5 minutes",
+                    LogNotice(LogNotice.Kind.LEFT_FOR_LATER, folder = batch.folder),
+                )
             }
             if (elsewhere || stalled || needsReplan(run, priorities, batch.files)) {
                 cancelBatch(run)
@@ -1312,14 +1352,16 @@ internal class Transfers(
                     val reason = when (progress.reason) {
                         "index-changed" -> "the file list changed"
                         "no-space" -> "not enough free space"
-                        "peers-failed" -> "no computer could send a file".also { problem = it }
-                        "storage-error" -> "the phone could not read or write a file".also { problem = it }
-                        else -> "Syncthing could not download a file".also { problem = it }
+                        "peers-failed" -> "no computer could send a file".also { problem = TransferProblem(it, batch.folder) }
+                        "storage-error" -> "the phone could not read or write a file".also { problem = TransferProblem(it, batch.folder) }
+                        else -> "Syncthing could not download a file".also { problem = TransferProblem(it, batch.folder) }
                     }
-                    DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} download interrupted: $reason")
+                    DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} download interrupted: $reason", LogNotice.REPORT_ONLY)
                     return when (progress.reason) {
                         "index-changed" -> null
                         "no-space" -> TransferResult.Failed(SyncFailure.OUT_OF_SPACE)
+                        "peers-failed" -> TransferResult.Failed(SyncFailure.NOT_SENT)
+                        "storage-error" -> TransferResult.Failed(SyncFailure.STORAGE)
                         else -> TransferResult.Failed(SyncFailure.OTHER)
                     }
                 }
@@ -1358,9 +1400,9 @@ internal class Transfers(
         }
     }
 
-    /** The priorities changed, or a file of [files] was deselected or lost its class's network. */
+    /** The priorities changed, the run may download no more, or a file of [files] was deselected or lost its class's network. */
     private fun needsReplan(run: Run, priorities: List<FileRef>, files: List<TransferFile>): Boolean =
-        synchronized(lock) { priorities != run.priorities } || files.any { !backend.isKept(it.ref) || !permitted(run, it, priorities) }
+        synchronized(lock) { priorities != run.priorities } || !backend.mayDownload(run.request) || files.any { !backend.isKept(it.ref) || !permitted(run, it, priorities) }
 
     private fun interruption(run: Run, starting: Boolean = false): TransferResult? {
         trace.transferChecked()
@@ -1369,7 +1411,7 @@ internal class Transfers(
         if (run.batch == null && orphaned(run.request)) return TransferResult.Stopped
         gate(run)?.let { return TransferResult.Paused(it) }
         if (!starting && !backend.alive()) {
-            problem = "Syncthing stopped"
+            problem = TransferProblem("Syncthing stopped")
             return TransferResult.Failed(SyncFailure.OTHER)
         }
         if (!starting && run.deadline != null && nowMillis() >= run.deadline) return TransferResult.Continued(run.stalled.toSet())
@@ -1478,7 +1520,7 @@ internal class Transfers(
     }
 
     private fun logOutcome(request: TransferRequest?, result: TransferResult) {
-        DiagnosticLog.info(DiagnosticText.outcome(request?.kind, result, problem))
+        DiagnosticLog.info(DiagnosticText.outcome(request?.kind, result, problem?.text), LogNotice.of(request?.kind, result, problem))
         problem = null
     }
 

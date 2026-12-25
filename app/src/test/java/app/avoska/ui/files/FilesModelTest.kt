@@ -126,7 +126,7 @@ class FilesModelTest {
         // No network: nothing to ask for, the bar says why.
         val wifiOnly = engine.status.value.copy(networkWaits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI))
         val blocked = syncBar(wifiOnly) as SyncBar.Idle
-        assertEquals(SyncBlock.NETWORK_NOT_ALLOWED to NetworkWait.WIFI, blocked.block to blocked.networkWait)
+        assertEquals(SyncBlock.NETWORK_NOT_ALLOWED, blocked.block)
         // On mobile data Download now asks once for what waits, then runs on this network.
         val mobile = wifiOnly.copy(network = NetworkLevel.WIFI_MOBILE, waitingBytes = 3_500 * MB)
         val asks = syncBar(mobile) as SyncBar.Idle
@@ -221,5 +221,18 @@ class FilesModelTest {
         assertEquals(ChangesSummary(sent = 1, waiting = 1), changesSummary(listOf(waiting, sent)))
         assertEquals(ChangesSummary(failedCopies = 1, copying = 1, waiting = 1), changesSummary(listOf(failed, copying, waiting)))
         assertEquals(3, changesSummary(listOf(failed, copying, waiting)).count)
+    }
+
+    @Test
+    fun aChangeThatWasNotSentComesFirstAndTheBarOffersToTryAgain() {
+        fun change(id: String, state: PhoneChange.State, failures: Int) =
+            PhoneChange(id, DemoData.FOLDER_ID, PhoneChange.Kind.DELETE, from = id, state = state, failures = failures)
+        val rows = pendingChangeRows(
+            listOf(change("waits", PhoneChange.State.QUEUED, 0), change("sent", PhoneChange.State.CONFIRMED, 1), change("failed", PhoneChange.State.QUEUED, 1)),
+            emptyMap(),
+        )
+        assertEquals(listOf("failed", "waits", "sent"), rows.map { it.change.id })
+        assertEquals(ChangesSummary(sent = 1, waiting = 1, notSent = 1), changesSummary(rows))
+        assertEquals(BarAction.TRY_AGAIN, barAction(engine.status.value.copy(queuedChanges = 2, failedChanges = 1)))
     }
 }

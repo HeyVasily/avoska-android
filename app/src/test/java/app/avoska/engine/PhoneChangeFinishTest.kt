@@ -1,5 +1,7 @@
 package app.avoska.engine
 
+import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.DiagnosticText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,6 +19,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 
 /** Finishing confirmed changes from the phone and guarding unfinished ones, without Syncthing running. */
 class PhoneChangeFinishTest {
@@ -183,8 +186,25 @@ class PhoneChangeFinishTest {
         val entry = changes.add(PhoneChange("", FOLDER, PhoneChange.Kind.RENAME, from = "a.mkv", to = "b.mkv")).getOrThrow()
         val engine = engine(selection, catalogue, changes)
 
+        // The bridge's error can hold a path; the log never holds a name of a file.
+        DiagnosticLog.open(tmp.root)
+        runBlocking { engine.endChange(entry, ChangeProgress("failed", error = "rename a.mkv b.mkv: invalid argument")) }
+        val events = runBlocking { DiagnosticLog.events() }
+        assertEquals(listOf("Change from the phone not sent (rename): unexpected error"), events.map { it.message }.filter { "not sent" in it })
+        assertFalse(File(tmp.root, "events.log").readText().contains(".mkv"))
+        runBlocking { engine.endChange(entry, ChangeProgress("failed", error = "chmod b.mkv: x", cause = "scan: folder marker missing")) }
+        val caused = runBlocking { DiagnosticLog.events() }.last()
+        assertEquals("Change from the phone not sent (rename): unexpected error, scan: folder marker missing", caused.message)
+        assertTrue(DiagnosticText.logs(listOf(caused), Instant.EPOCH).contains("scan: folder marker missing"))
+        assertTrue(changes.update(entry.id) { it.copy(failures = 0) })
+
+        runBlocking { engine.endChange(entry, ChangeProgress("failed", reason = "no-space", spaceNeeded = 3, spaceFree = 2)) }
+        val failed = changes.changes.value.single()
+        assertEquals(1 to ChangeProblem(ChangeProblem.Reason.NO_SPACE, 3, 2), failed.failures to failed.problem)
+
         runBlocking { engine.endChange(entry, ChangeProgress("superseded", mine = listOf("a.mkv"))) }
         val requeued = changes.changes.value.single()
+        assertEquals("an attempt with a result ends the row of failures", 0 to null, requeued.failures to requeued.problem)
         assertEquals("a.mkv", requeued.from)
         assertTrue(requeued.to.orEmpty(), requeued.to.orEmpty().matches(Regex("""b\.sync-conflict-\d{8}-\d{6}-.*\.mkv""")))
         assertTrue("the only copy stays guarded", copy.exists())

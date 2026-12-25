@@ -36,6 +36,8 @@ internal class AndroidTransferHost(
     context: Context,
     /** The network an automatic run requires now: the Changes level's. */
     private val updateNetwork: () -> NetworkLevel,
+    /** Whether an automatic run has a deletion to send. */
+    private val deletionWaits: () -> Boolean = { false },
     private val requestNotificationPermission: () -> Unit = {},
 ) : TransferHost {
     private val context = context.applicationContext
@@ -107,6 +109,7 @@ internal class AndroidTransferHost(
      */
     fun startBackgroundUpdate(run: UpdateRun): Boolean = synchronized(this) {
         refreshUpdateNetwork()
+        refreshStorage()
         val unfinished = work.getWorkInfosForUniqueWork(run.tier.chain).get().filterNot { it.state.isFinished }
         val free = unfinished.isEmpty()
         val changes = updateNetwork()
@@ -122,7 +125,8 @@ internal class AndroidTransferHost(
     override fun resumeUpdate(): Boolean = enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.REPLACE)
 
     /**
-     * Whether this process installed the working run [id] for the network it needs now. Otherwise it
+     * Whether this process installed the working run [id] for the network it needs now, and a
+     * deletion still waits if the run also starts on low storage. Otherwise it
      * installs the run again, which [installed] reports, and the caller ends without a transfer. So
      * a run meant for the phone's hotspot waits for an unmetered network once the hotspot is off. At
      * its start, WorkManager 2.12.0 can install all work of an earlier process again, because it misses the job of an ended run or finds one that was at
@@ -132,7 +136,7 @@ internal class AndroidTransferHost(
      */
     fun adopt(id: UUID, tags: Set<String>, installed: () -> Unit = {}): Boolean {
         val run = UpdateRun.of(tags)
-        if (process in tags && run.network(updateNetwork()).tag in tags) return true
+        if (process in tags && run.network(updateNetwork()).tag in tags && (LOW_STORAGE !in tags || deletionWaits())) return true
         if (replace(id, run)) installed()
         return false
     }
@@ -171,7 +175,7 @@ internal class AndroidTransferHost(
 
     /** WorkManager works in call order, so under one lock nothing comes between a look and the change it decides. */
     private fun enqueue(run: UpdateRun, policy: ExistingWorkPolicy): Boolean = synchronized(this) {
-        work.enqueueUniqueWork(run.tier.chain, policy, updateRequest(run, run.network(updateNetwork()), process))
+        work.enqueueUniqueWork(run.tier.chain, policy, updateRequest(run, run.network(updateNetwork()), process, lowStorage = deletionWaits()))
         true
     }
 
@@ -188,6 +192,21 @@ internal class AndroidTransferHost(
         for (chain in UpdateTier.entries.map { it.chain }.distinct()) {
             val outdated = work.getWorkInfosForUniqueWork(chain).get()
                 .firstOrNull { !it.state.isFinished && UpdateRun.of(it.tags).network(changes).tag !in it.tags } ?: continue
+            enqueue(UpdateRun.of(outdated.tags), ExistingWorkPolicy.REPLACE)
+        }
+    }
+
+    /**
+     * A run that waits for storage would never send the deletion that frees it: while one waits, the
+     * runs that wait are installed again without that constraint, and with it afterwards. A run at
+     * work is left alone: if it starts again, [adopt] looks. Call it off the main thread.
+     */
+    fun refreshStorage(): Unit = synchronized(this) {
+        val lowStorage = deletionWaits()
+        for (chain in UpdateTier.entries.map { it.chain }.distinct()) {
+            val unfinished = work.getWorkInfosForUniqueWork(chain).get().filterNot { it.state.isFinished }
+            if (unfinished.any { it.state == WorkInfo.State.RUNNING }) continue
+            val outdated = unfinished.firstOrNull { (LOW_STORAGE in it.tags) != lowStorage } ?: continue
             enqueue(UpdateRun.of(outdated.tags), ExistingWorkPolicy.REPLACE)
         }
     }
@@ -231,17 +250,20 @@ internal class AndroidTransferHost(
  * The work of [run] on [network] (null: none), installed by [process]. A run that finds another
  * chain at work retries after a short, slowly growing delay, so it takes over within minutes once
  * that one ends. An urgent run is expedited while Android's quota lasts, then ordinary work; it
- * runs also on a low battery.
+ * runs also on a low battery, and any run on [lowStorage] once a deletion waits.
  */
-private fun updateRequest(run: UpdateRun, network: NetworkLevel?, process: String): OneTimeWorkRequest =
+private fun updateRequest(run: UpdateRun, network: NetworkLevel?, process: String, lowStorage: Boolean): OneTimeWorkRequest =
     OneTimeWorkRequestBuilder<UpdateWorker>()
-        .setConstraints(updateConstraints(network, run.tier.charging, batteryNotLow = run.tier != UpdateTier.URGENT))
+        .setConstraints(
+            updateConstraints(network, run.tier.charging, batteryNotLow = run.tier != UpdateTier.URGENT, storageNotLow = !lowStorage),
+        )
         .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_SECONDS, TimeUnit.SECONDS)
         .apply {
             if (run.tier == UpdateTier.URGENT) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             run.tags.forEach(::addTag)
             addTag(process)
             addTag(network.tag)
+            if (lowStorage) addTag(LOW_STORAGE)
         }
         .build()
 

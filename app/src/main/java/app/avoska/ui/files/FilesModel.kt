@@ -27,9 +27,15 @@ val PhoneChange.shownKind: ChangeKind
             else ChangeKind.MOVE
     }
 
+/** Its last attempt failed and no computer has it. */
+internal val PhoneChange.notSent: Boolean get() = state == PhoneChange.State.QUEUED && failures > 0
+
 /** A change from the phone not yet confirmed; [copy] while an added file is copied in, or after its copy failed. */
 data class PendingChangeRow(val change: PhoneChange, val copy: CopyProgress?) {
     val failed: Boolean get() = copy?.failed == true
+
+    /** Its last attempt failed: the next Sync tries again. */
+    val notSent: Boolean get() = copy == null && change.notSent
 
     /** Cancel, or Dismiss for a failed copy; nothing once a computer has the change. */
     val cancellable: Boolean get() = failed || change.state != PhoneChange.State.CONFIRMED
@@ -37,25 +43,27 @@ data class PendingChangeRow(val change: PhoneChange, val copy: CopyProgress?) {
 
 /**
  * Every change no computer has confirmed, with its copy: failed copies first, which have left
- * the queue and stay until dismissed, then the queue in the order it is sent.
+ * the queue and stay until dismissed, then changes that were not sent, then the queue in the order
+ * it is sent.
  */
 fun pendingChangeRows(queue: List<PhoneChange>, copies: Map<String, CopyProgress>): List<PendingChangeRow> {
     val queued = queue.mapTo(mutableSetOf()) { it.id }
     val failed = copies.filter { (id, copy) -> copy.failed && id !in queued }
         .map { (id, copy) -> PendingChangeRow(PhoneChange(id, copy.folderId, PhoneChange.Kind.NEW, to = copy.path), copy) }
-    return failed + queue.map { PendingChangeRow(it, copies[it.id]) }
+    return failed + queue.map { PendingChangeRow(it, copies[it.id]) }.sortedByDescending { it.notSent }
 }
 
 /** How many changes are in each state, for the one line of the strip of changes. */
-data class ChangesSummary(val failedCopies: Int = 0, val copying: Int = 0, val sent: Int = 0, val waiting: Int = 0) {
-    val count: Int get() = failedCopies + copying + sent + waiting
+data class ChangesSummary(val failedCopies: Int = 0, val copying: Int = 0, val sent: Int = 0, val waiting: Int = 0, val notSent: Int = 0) {
+    val count: Int get() = failedCopies + notSent + copying + sent + waiting
 }
 
 internal fun changesSummary(rows: List<PendingChangeRow>): ChangesSummary = ChangesSummary(
     failedCopies = rows.count { it.failed },
     copying = rows.count { !it.failed && (it.copy != null || it.change.state == PhoneChange.State.COPYING) },
     sent = rows.count { it.copy == null && it.change.state == PhoneChange.State.CONFIRMED },
-    waiting = rows.count { it.copy == null && it.change.state == PhoneChange.State.QUEUED },
+    waiting = rows.count { it.copy == null && it.change.state == PhoneChange.State.QUEUED && !it.notSent },
+    notSent = rows.count { it.notSent },
 )
 
 /**

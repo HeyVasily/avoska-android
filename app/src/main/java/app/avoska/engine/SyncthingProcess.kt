@@ -38,6 +38,12 @@ internal interface SyncthingProcess : Staging {
      */
     fun installIdentity(home: File, identity: DeviceIdentity): String = throw UnsupportedOperationException("identities")
 
+    /**
+     * Moves the files of a deletion cut short from Syncthing's folder back to the library, while
+     * Syncthing is stopped. Throws when one cannot go back, or the bridge cannot read its journal.
+     */
+    fun restoreMoved(home: File): Unit = throw UnsupportedOperationException("changes from the phone")
+
     fun stop()
 
     /** False once Syncthing has stopped, also when it stopped by itself; [failure] then says why. */
@@ -93,6 +99,11 @@ data class ChangeProgress(
     val mine: List<String> = emptyList(),
     val reason: String = "",
     val error: String = "",
+    /** Of a failure: its stage and the errors behind it, without the names of files. */
+    val cause: String = "",
+    /** Of the reason no-space, when known before a copy began. */
+    val spaceNeeded: Long = 0,
+    val spaceFree: Long = 0,
     val partial: Boolean = false,
     val bytesDone: Long = 0,
     val bytesTotal: Long = 0,
@@ -123,6 +134,8 @@ internal object BridgeProcess : SyncthingProcess {
 
     override fun installIdentity(home: File, identity: DeviceIdentity): String =
         Bridge.installIdentity(home.absolutePath, identity.cert, identity.key)
+
+    override fun restoreMoved(home: File) = Bridge.restoreMoved(home.absolutePath)
 
     override fun stop() = Bridge.stop()
 
@@ -211,6 +224,9 @@ internal object BridgeProcess : SyncthingProcess {
             mine = (item["mine"] as? JsonArray)?.map { it.jsonPrimitive.content }.orEmpty(),
             reason = item.text("reason"),
             error = item.text("error"),
+            cause = item.text("cause"),
+            spaceNeeded = item.number("spaceNeeded"),
+            spaceFree = item.number("spaceFree"),
             partial = item["partial"]?.jsonPrimitive?.booleanOrNull == true,
             bytesDone = item.number("bytesDone"),
             bytesTotal = item.number("bytesTotal"),

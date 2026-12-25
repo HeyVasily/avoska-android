@@ -16,11 +16,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.avoska.R
 import app.avoska.diagnostics.DiagnosticEvent
+import app.avoska.engine.EngineStatus
 import app.avoska.ui.common.AppTopBar
 import java.io.IOException
 
@@ -29,8 +31,9 @@ private class LoadedLog(val events: List<DiagnosticEvent>?)
 
 /** Recent diagnostic events: when each happened, what it was and the reason of an error. */
 @Composable
-internal fun ViewLogScreen(loadEvents: suspend () -> List<DiagnosticEvent>, onBack: () -> Unit) {
+internal fun ViewLogScreen(loadEvents: suspend () -> List<DiagnosticEvent>, status: EngineStatus, onBack: () -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val log by produceState<LoadedLog?>(null) {
         value = LoadedLog(try { loadEvents() } catch (_: IOException) { null })
     }
@@ -61,7 +64,7 @@ internal fun ViewLogScreen(loadEvents: suspend () -> List<DiagnosticEvent>, onBa
                             lineHeight = 18.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Text(event.message, fontSize = 16.sp, lineHeight = 22.sp, color = MaterialTheme.colorScheme.onSurface)
+                        Text(logText(resources, status, event), fontSize = 16.sp, lineHeight = 22.sp, color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             }

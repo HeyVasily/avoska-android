@@ -11,10 +11,12 @@ A failure prints the seed, the round, the invariant and the replay command.
 
 import argparse
 from collections import Counter
+import contextlib
 import json
 import os
 from pathlib import Path
 import random
+import shlex
 import sys
 import time
 import traceback
@@ -40,9 +42,11 @@ DISK_HEADROOM = 8 * 1024 * 1024
 # The peer's rate during the power states, so that one transfer outlasts them all.
 POWER_SEND_KBPS = 256
 # What round one injects beside its burst: the power states, the storage and network cases, and a
-# network loss and a kill while a change from the phone is held in its switch.
+# network loss and a kill while a change from the phone is held in its switch, and a kill in a
+# deletion that then goes out from a full phone.
 FIRST_ROUND_FAULTS = ("reboot", "Doze", "Battery Saver", "restricted standby bucket", "full disk",
-                      "mobile data only", "storage low", "network loss", "kill")
+                      "mobile data only", "storage low", "network loss", "kill", "kill",
+                      "deletion on a full phone")
 
 
 class Failure(Exception):
@@ -717,8 +721,9 @@ class Run:
         if self.peer.rest("PATCH", "/rest/config/options", {"maxSendKbps": kbps}) is None:
             raise Failure("HARNESS", None, f"the peer did not take the rate of {kbps} KiB/s")
 
-    def full_disk(self, path):
-        size = self.model.files[path]["size"]
+    @contextlib.contextmanager
+    def disk_filled(self, size):
+        """Leaves less than `size` bytes free on the phone; yields the free bytes before and after."""
         tmp_dev = device.field("stat -c '%d' /data/local/tmp", r"^(\d+)$")
         app_dev = device.field(device.app_shell("stat -c '%d' files"), r"^(\d+)$")
         free = device.free_bytes()
@@ -730,7 +735,17 @@ class Run:
             self.device_command(f"fallocate -l {free - DISK_HEADROOM} {FILLER}", timeout=90)
             remaining = device.free_bytes()
             if remaining is None or remaining >= size:
-                raise Failure("HARNESS", None, f"fallocate left {remaining} bytes for a {size}-byte download")
+                raise Failure("HARNESS", None, f"fallocate left {remaining} bytes for a {size}-byte file")
+            yield free, remaining
+        finally:
+            self.device_command("rm -f -- /data/local/tmp/avoska-resilience-disk-fill")
+            self.device_command("cmd devicestoragemonitor reset -f")
+        restored = device.free_bytes()
+        if restored is None or restored < size:
+            raise Failure("HARNESS", None, f"only {restored} bytes free after removing the filler")
+
+    def full_disk(self, path):
+        with self.disk_filled(self.model.files[path]["size"]) as (free, remaining):
             ok, detail = self.command("sync")
             self.wait(30, "the app reports out of space",
                       self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE" and
@@ -742,12 +757,6 @@ class Run:
             self.wait(30, "Syncthing stops before storage is freed",
                       self.probe.holds(lambda d: not d["engine"]["running"]))
             self.require_absent(path, "on the old network before storage was freed")
-        finally:
-            self.device_command("rm -f -- /data/local/tmp/avoska-resilience-disk-fill")
-            self.device_command("cmd devicestoragemonitor reset -f")
-        restored = device.free_bytes()
-        if restored is None or restored < size:
-            raise Failure("HARNESS", None, f"only {restored} bytes free after removing the filler")
         if not self.model.holds(self.model.anchor, self.copy_sha(self.model.anchor)):
             raise Failure("INVARIANT", "complete", "the anchor was lost during the full-disk fault")
         self.require_absent(path, "after releasing the full-disk filler")
@@ -940,6 +949,8 @@ class Run:
         self.step(self.scenario["download"])
         download = self.model.new_path(self.scenario["download"])
         self.phone_has_index()
+        # An app opened without a network, as after a kill in a network loss, starts with the files on the device.
+        self.tap_text("All files")
         # The peer invitation banner can cover the first rows on the 320 x 640 ATD image.
         menu = f"More actions for {download}"
         label, (x, y) = self.ui_position("Dismiss", menu)
@@ -994,10 +1005,10 @@ class Run:
             raise Failure("HARNESS", None, f"the change hold {stage!r} was refused: {detail}")
         self.trace(op="change_hold", stage=stage)
 
-    def switch_held(self, fault):
+    def switch_held(self, fault, folder_type="sendonly", moved=None):
         """Waits until a change from the phone stands in its switch (journal present, the folder
-        send-only), held there by the change hold. The app sends queued changes by itself; a Sync
-        is asked for only after 30 seconds without a switch."""
+        `folder_type`, and the file `moved` out of the library), held there by the change hold. The
+        app sends queued changes by itself; a Sync is asked for only after 30 seconds without a switch."""
         asked = time.monotonic()
 
         def observe():
@@ -1007,7 +1018,10 @@ class Run:
                 cfg, why = device.phone_json(f"/rest/config/folders/{FOLDER}")
                 if not isinstance(cfg, dict):
                     return None, f"{detail}, folder config unread ({why})"
-                return cfg.get("type") == "sendonly", f"{detail}, folder {cfg.get('type')}"
+                place = "folder" if moved is None else self.place_of(moved)
+                if place is None:
+                    return None, f"{detail}, place of {moved!r} unread"
+                return cfg.get("type") == folder_type and place == "folder", f"{detail}, folder {cfg.get('type')}, file in {place}"
             if on is False and time.monotonic() - asked >= 30:
                 asked = time.monotonic()
                 snapshot = self.probe.read()
@@ -1027,6 +1041,57 @@ class Run:
             return (None if on is None else not on), detail
         self.wait(120, "the switch ends without a network", ended)
         self.step({"op": "wifi_on"})
+
+    @staticmethod
+    def place_of(path):
+        """Where the phone has the file `path`: "library", "folder" (Syncthing's), "both" or "none"; None when unread."""
+        name = device.folder_dir_name(FOLDER)
+        library, folder = (shlex.quote(f"files/{root}/{name}/{path}") for root in ("library", "folders"))
+        return device.field(device.app_shell(
+            f"if [ -e {library} ]; then if [ -e {folder} ]; then echo both; else echo library; fi; "
+            f"elif [ -e {folder} ]; then echo folder; else echo none; fi"), r"^(both|library|folder|none)$")
+
+    def phone_delete_when_full(self, path):
+        """A deletion moves its file into Syncthing's folder, so it needs no room. The app is killed
+        while the file is there, then starts on a phone with less room than the file: the file is in
+        the library again, and the computer loses it only through the deletion sent after that."""
+        size = self.model.files[path]["size"]
+        # Held after "adopt": the file is in the folder, and nothing was announced.
+        self.change_hold("adopt")
+        try:
+            self.step({"op": "phone_delete", "path": path})
+            self.switch_held("kill of a deletion", "receiveonly", path)
+            self.kill()
+        except BaseException:
+            device.command("releaseChanges")
+            raise
+        # Without a network the app cannot send the deletion again before the file is looked for.
+        self.device_command("svc wifi disable && svc data disable")
+        self.offline = True
+        self.wait(30, "the phone has no network", lambda: self.equals(device.default_transport(), "none"), "HARNESS")
+
+        def deleted():
+            queue = self.queued_changes()
+            if queue is None:
+                return None, "queue unreadable"
+            return queue == [], f"queue {queue}"
+        with self.disk_filled(size) as (free, remaining):
+            self.open_app()
+
+            def back():
+                place = self.place_of(path)
+                # Android can have started the app, which then sent the deletion, before the network went.
+                if place == "none":
+                    return deleted()
+                return (None if place is None else place == "library"), f"{path!r} in {place}"
+            self.wait(60, "the file of the deletion is in the library again", back, "INVARIANT")
+            self.heal()
+            self.wait(240, "the full phone sends the deletion", deleted, "INVARIANT")
+            self.injected("deletion on a full phone", path=path, size=size, available_before=free, available_after=remaining)
+        self.converge()
+        if self.place_of(path) != "none":
+            raise Failure("INVARIANT", "phone-changes", f"{path!r} is deleted everywhere and still in {self.place_of(path)}")
+        self.checkpoint(label="phone-delete-when-full")
 
     def phone_changes(self):
         """Changes from the phone (docs/decisions.md, "Changes from the phone"): a new file, a
@@ -1462,6 +1527,8 @@ class Run:
                 self.storage_and_mobile_faults()
                 self.save_progress("app actions")
                 self.app_actions()
+                self.save_progress("deletion on a full phone")
+                self.phone_delete_when_full(self.model.new_path(self.scenario["storage"]))
                 self.save_progress("phone changes")
                 self.phone_changes()
             t_cases = time.monotonic()

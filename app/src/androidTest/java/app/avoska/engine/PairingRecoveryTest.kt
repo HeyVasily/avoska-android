@@ -1001,7 +1001,7 @@ class PairingRecoveryTest {
             val model = withContext(Dispatchers.Main) { FilesViewModel(engine, AppSettings(), FOLDER, dir = "") }
             try {
                 val state = withTimeout(10_000) {
-                    model.uiState.first { it.connection == Connection.Disabled && it.list == FilesList.Offline }
+                    model.uiState.first { it.offline && it.list == FilesList.Offline }
                 }
                 assertEquals(FilesList.Offline, state.list)
                 assertNull(engine.fileList(FOLDER, "").first().listing)

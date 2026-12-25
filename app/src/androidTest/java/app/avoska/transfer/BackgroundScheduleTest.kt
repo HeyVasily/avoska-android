@@ -13,6 +13,8 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.engine.NetworkLevel
 import app.avoska.engine.SyncLevels
+import app.avoska.engine.shell
+import app.avoska.engine.waitUntil
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -141,6 +143,55 @@ class BackgroundScheduleTest {
         assertTrue(internet.id != outage.id && UpdateRun.of(internet.tags).internet)
         assertTrue(host.startBackgroundUpdate(UpdateRun(UpdateTier.CHARGE, anyNetwork = true)))
         assertEquals(internet.id, waiting(UPDATES_CHARGE).single().id)
+    }
+
+    /** The deletion that frees the storage must not wait for it. */
+    @Test
+    fun aRunWithADeletionToSendDoesNotWaitForStorage() {
+        var deletion = false
+        val host = AndroidTransferHost(context, updateNetwork = { setting }, deletionWaits = { deletion })
+        host.enqueueUpdate()
+        val before = waiting(UPDATES).single()
+        assertTrue(before.constraints.requiresStorageNotLow())
+        host.refreshStorage()
+        assertEquals(before.id, waiting(UPDATES).single().id)
+
+        deletion = true
+        host.refreshStorage()
+        val run = waiting(UPDATES).single()
+        assertFalse(run.constraints.requiresStorageNotLow())
+        assertEquals(before.constraints.requiredNetworkRequest, run.constraints.requiredNetworkRequest)
+        // Asked again, it stays.
+        host.refreshStorage()
+        host.enqueueUpdate()
+        assertEquals(run.id, waiting(UPDATES).single().id)
+        assertTrue(host.adopt(run.id, run.tags))
+
+        // Once no deletion waits, the run waits for storage as before, also when it starts first.
+        deletion = false
+        assertFalse(host.adopt(run.id, run.tags))
+        val started = waiting(UPDATES).single()
+        assertTrue(started.id != run.id && started.constraints.requiresStorageNotLow())
+        assertTrue(host.adopt(started.id, started.tags))
+        deletion = true
+        host.refreshStorage()
+        assertFalse(waiting(UPDATES).single().constraints.requiresStorageNotLow())
+        deletion = false
+        host.refreshStorage()
+        assertTrue(waiting(UPDATES).single().constraints.requiresStorageNotLow())
+    }
+
+    /** Runs without the storage condition ask Android themselves. */
+    @Test
+    fun lowStorageIsSeenWhileItLasts() {
+        waitUntil("storage is not low", 30_000) { !context.isStorageLow() }
+        try {
+            shell("cmd devicestoragemonitor force-low -f")
+            waitUntil("storage is low", 30_000) { context.isStorageLow() }
+        } finally {
+            shell("cmd devicestoragemonitor reset -f")
+        }
+        waitUntil("storage is not low again", 30_000) { !context.isStorageLow() }
     }
 
     @Test

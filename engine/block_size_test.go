@@ -55,8 +55,9 @@ func TestPhoneChangeKeptBlockSize(t *testing.T) {
 	resized := map[string]int64{
 		"deleted.bin": aboveLimit, "renamed.bin": aboveLimit, "moved.bin": aboveLimit,
 		"dir/a.bin": aboveLimit, "differs.bin": aboveLimit, "shrunk.bin": belowLimit,
+		"window.bin": aboveLimit,
 	}
-	names := []string{"deleted.bin", "renamed.bin", "moved.bin", "dir/a.bin", "differs.bin", "shrunk.bin"}
+	names := []string{"deleted.bin", "renamed.bin", "moved.bin", "dir/a.bin", "differs.bin", "shrunk.bin", "window.bin"}
 	old, now := time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour)
 	for i, name := range names {
 		writeSparse(t, computer.path(name), uint64(i), belowLimit+aboveLimit-resized[name], old)
@@ -146,6 +147,27 @@ func TestPhoneChangeKeptBlockSize(t *testing.T) {
 		gone(t, "deleted.bin")
 		assertRestored(t, g)
 	})
+	// The grown file is in the folder when the computer deletes it, and comes
+	// back from the trash can by its content.
+	t.Run("delete on both", func(t *testing.T) {
+		g.useT(t)
+		if got := g.apply(change{Kind: "delete", From: "window.bin"}, stageAdopt); got != stopped {
+			t.Fatalf("%s %+v", got, g.last)
+		}
+		if err := os.Remove(computer.path("window.bin")); err != nil {
+			t.Fatal(err)
+		}
+		computer.scan()
+		waitFor(t, waitTimeout, "the phone takes the deletion", func() bool { return !exists(t, g.phone.path("window.bin")) })
+		if got := g.resume(); got != refused || g.last.Reason != "changed-before-switch" {
+			t.Fatalf("%s %+v", got, g.last)
+		}
+		if info, err := os.Stat(g.libPath("window.bin")); err != nil || info.Size() != aboveLimit {
+			t.Fatalf("the phone lost its file: %v", err)
+		}
+		g.waitSettled()
+		assertRestored(t, g)
+	})
 	t.Run("rename", func(t *testing.T) {
 		g.useT(t)
 		apply(t, change{Kind: "rename", From: "renamed.bin", To: "renamed2.bin"}, applied)
@@ -167,6 +189,9 @@ func TestPhoneChangeKeptBlockSize(t *testing.T) {
 	t.Run("differs", func(t *testing.T) {
 		g.useT(t)
 		apply(t, change{Kind: "delete", From: "differs.bin"}, refused)
+		if !exists(t, g.libPath("differs.bin")) {
+			t.Fatal("the refused delete took the phone's file")
+		}
 		apply(t, change{Kind: "rename", From: "differs.bin", To: "differs2.bin"}, refused)
 		holds(t, "differs.bin", 14, aboveLimit)
 		gone(t, "differs2.bin")

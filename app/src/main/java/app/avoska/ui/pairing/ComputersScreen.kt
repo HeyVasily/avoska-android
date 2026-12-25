@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -54,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -209,7 +211,13 @@ internal fun ComputersScreen(
         Column(
             Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(),
         ) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            val scroll = rememberScrollState()
+            val notFound = state.computers.filter { it.state == ComputerState.NOT_FOUND }
+            // The help takes the place of the approval steps when a computer is not found. Someone who has
+            // scrolled down by then is reading: nothing above that place moves, and the card stands below the rows.
+            val helpFirst = remember(notFound.isNotEmpty()) { notFound.isNotEmpty() && Snapshot.withoutReadObservation { scroll.value == 0 } }
+            val awaiting = state.computers.any { it.state == ComputerState.AWAITING_APPROVAL }
+            Column(Modifier.weight(1f).verticalScroll(scroll)) {
                 onTurnOffOffline?.let { OfflineBanner(it, R.string.pairing_offline_banner) }
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     onRetryStart?.let { PairingStartupFailure(it, onOpenDiscovery) }
@@ -233,8 +241,13 @@ internal fun ComputersScreen(
                         if (state.nearby.isNotEmpty()) Hint(stringResource(R.string.nearby_devices_hint))
                         NeedsSyncthing()
                     } else {
-                        ApprovalSteps(state)
-                        Computers(state, viewModel)
+                        val checks = @Composable { ComputerChecks(notFound.singleOrNull()?.id, viewModel::lookAgain) }
+                        val checksOnTop = helpFirst && awaiting
+                        if (checksOnTop) checks()
+                        ApprovalSteps(state, needed = awaiting || !helpFirst && state.computers.any {
+                            !state.keptId && it.state != ComputerState.READY && it.state != ComputerState.CONNECTED
+                        })
+                        Computers(state, viewModel, checks.takeIf { notFound.isNotEmpty() && !checksOnTop }, notFound.isNotEmpty())
                         Folders(state, viewModel)
                         SectionTitle(stringResource(R.string.add_more))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
@@ -439,14 +452,10 @@ private fun Nearby(ids: List<String>, enabled: Boolean, onAdd: (String) -> Unit)
     }
 }
 
-/** What to do on each computer; open while one still has to accept the phone. */
+/** What to do on each computer; open while [needed], unless the user chose. */
 @Composable
-private fun ApprovalSteps(state: SetupUiState) {
+private fun ApprovalSteps(state: SetupUiState, needed: Boolean) {
     if (state.phoneId.isEmpty()) return
-    val needed = state.computers.any {
-        it.state == ComputerState.AWAITING_APPROVAL ||
-            (!state.keptId && it.state != ComputerState.READY && it.state != ComputerState.CONNECTED)
-    }
     var chosen by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val open = chosen ?: needed
     Surface(
@@ -469,7 +478,7 @@ private fun ApprovalSteps(state: SetupUiState) {
 }
 
 @Composable
-private fun Computers(state: SetupUiState, viewModel: SetupViewModel) {
+private fun Computers(state: SetupUiState, viewModel: SetupViewModel, checks: (@Composable () -> Unit)?, notFound: Boolean) {
     SectionTitle(
         stringResource(R.string.computers_section),
         stringResource(R.string.computers_ready, state.ready, state.computers.size),
@@ -479,8 +488,39 @@ private fun Computers(state: SetupUiState, viewModel: SetupViewModel) {
     state.computers.forEach { ComputerItem(it, onSaveAgain = { viewModel.saveAgain(it.id) }, onRemove = { viewModel.remove(setOf(it.id)) }) }
     val waiting = listOf(ComputerState.CONNECTING, ComputerState.LOOKING, ComputerState.AWAITING_APPROVAL)
     when {
+        notFound -> checks?.invoke()
         state.computers.any { it.state in waiting } -> Hint(stringResource(R.string.pairing_keep_open))
         state.computers.any { it.state == ComputerState.CONNECTED } -> Hint(stringResource(R.string.computers_share_folder))
+    }
+}
+
+/** What to check on a computer nobody found: [id] is it, or null when there are several. */
+@Composable
+private fun ComputerChecks(id: String?, onLookAgain: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                stringResource(R.string.checks_title),
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            Text(stringResource(R.string.checks_online))
+            Text(id?.let { stringResource(R.string.checks_id, DeviceIds.short(it)) } ?: stringResource(R.string.checks_ids))
+            Text(stringResource(R.string.checks_paused))
+            Text(
+                stringResource(R.string.checks_keeps_looking),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onLookAgain, contentPadding = PaddingValues(0.dp), modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(stringResource(R.string.look_again), fontSize = 16.sp)
+            }
+        }
     }
 }
 
@@ -498,6 +538,8 @@ private fun ComputerItem(row: ComputerRow, onSaveAgain: () -> Unit, onRemove: ()
                     ComputerState.CONNECTING -> stringResource(R.string.status_connecting)
                     ComputerState.NOT_CONNECTED -> stringResource(R.string.computer_never_connected)
                     ComputerState.LOOKING -> stringResource(R.string.computer_looking)
+                    ComputerState.NOT_FOUND -> stringResource(R.string.computer_not_found)
+                    ComputerState.NO_NETWORK -> stringResource(R.string.status_no_network)
                     ComputerState.AWAITING_APPROVAL -> stringResource(R.string.computer_awaiting_approval)
                     ComputerState.CONNECTED -> stringResource(R.string.connected)
                     ComputerState.READY -> pluralStringResource(R.plurals.computer_ready, row.folders, row.folders)
@@ -509,6 +551,7 @@ private fun ComputerItem(row: ComputerRow, onSaveAgain: () -> Unit, onRemove: ()
                 color = when (row.state) {
                     ComputerState.CONNECTED, ComputerState.READY -> LocalStatusColors.current.ok
                     ComputerState.NOT_SAVED -> MaterialTheme.colorScheme.error
+                    ComputerState.NOT_FOUND, ComputerState.NO_NETWORK -> LocalStatusColors.current.warn
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )

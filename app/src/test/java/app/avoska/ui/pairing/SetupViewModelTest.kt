@@ -13,8 +13,10 @@ import app.avoska.engine.Device
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.ListSource
+import app.avoska.engine.NetworkWait
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncEngine
+import app.avoska.engine.TransferClass
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -55,6 +57,7 @@ class SetupViewModelTest {
         val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
         val added = mutableListOf<Pair<String, Boolean>>()
         val removed = mutableListOf<String>()
+        var refreshes = 0
         /** Off: a save returns before the configuration was read again. */
         var publishes = true
         var removes = true
@@ -70,6 +73,11 @@ class SetupViewModelTest {
             if (deviceId in refusedSaves) return AddDeviceResult.Failed
             if (publishes) change { it.copy(devices = it.devices + Device(deviceId, null, connected = false, untrusted = untrusted)) }
             return AddDeviceResult.Added
+        }
+
+        override suspend fun refreshList(folderId: String?): Boolean {
+            refreshes++
+            return false
         }
 
         override suspend fun removeDevice(deviceId: String): Boolean {
@@ -146,6 +154,43 @@ class SetupViewModelTest {
         assertEquals(setOf(A, B, C), phone.setup?.computers)
         assertEquals(setOf(A, B, C), phone.state.undo?.saved)
         assertEquals(false, phone.setup?.filesOpened)
+    }
+
+    @Test
+    fun eachComputerIsLookedForAMinuteBeforeTheScreenSaysWhatToCheck() = test { phone ->
+        phone.model.paste(A)
+        runCurrent()
+        advanceTimeBy(30_000)
+        phone.model.paste(B)
+        runCurrent()
+        advanceTimeBy(29_999)
+        runCurrent()
+        assertEquals(listOf(ComputerState.LOOKING, ComputerState.LOOKING), listOf(A, B).map(phone::row))
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(listOf(ComputerState.NOT_FOUND, ComputerState.LOOKING), listOf(A, B).map(phone::row))
+
+        // Look again dials at once and gives every computer its minute anew.
+        phone.model.lookAgain()
+        runCurrent()
+        assertEquals(1, phone.engine.refreshes)
+        advanceTimeBy(59_999)
+        assertEquals(listOf(ComputerState.LOOKING, ComputerState.LOOKING), listOf(A, B).map(phone::row))
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(listOf(ComputerState.NOT_FOUND, ComputerState.NOT_FOUND), listOf(A, B).map(phone::row))
+
+        // Without a network nobody is looked for, so the minute starts again after it.
+        phone.engine.change { it.copy(networkWaits = mapOf(TransferClass.CHANGES to NetworkWait.NO_NETWORK)) }
+        runCurrent()
+        assertEquals(ComputerState.NO_NETWORK, phone.row(A))
+        phone.engine.change { it.copy(networkWaits = emptyMap()) }
+        runCurrent()
+        assertEquals(ComputerState.LOOKING, phone.row(A))
+        advanceTimeBy(60_001)
+        phone.engine.connect(B)
+        runCurrent()
+        assertEquals(listOf(ComputerState.NOT_FOUND, ComputerState.CONNECTED), listOf(A, B).map(phone::row))
     }
 
     @Test
@@ -267,7 +312,7 @@ class SetupViewModelTest {
         val demo = DemoSyncEngine(backgroundScope, autoAdvance = false)
         val choices = List(6) { "discovered-$it" }
         demo.showNearbyDevices(listOf(DemoData.THIS_DEVICE_ID, DemoData.HOME_PC_ID) + choices)
-        val model = SetupViewModel(demo, AppSettings(File(tmp.root, "settings.properties"))) { 0 }
+        val model = SetupViewModel(demo, AppSettings(File(tmp.root, "settings.properties")), { 0 })
         try {
             backgroundScope.launch { model.uiState.collect {} }
             backgroundScope.launch { model.watchNearby() }

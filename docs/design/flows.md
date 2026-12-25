@@ -42,7 +42,7 @@ Your computers is the only screen that sets up computers: the home screen while 
 
    Paste, Nearby and the scanner offer Undo, which takes the computers of that step off the phone, until the user leaves the screen. A failed save keeps its row with Try again and stops no other.
 2. **Approve the phone on every computer.** One instruction serves all: in Syncthing's New Device notice find the phone's name, match its ID, click Add Device, open Sharing, tick the folders and click Save. The screen shows the phone's name and ID and stays awake for up to 10 minutes while a computer is not ready.
-3. **Each computer has a row with its state:** Adding, Looking for it, Found. Waiting for approval, Connected, Ready with its number of folders. Found means that the computer answered in this session and closed the connection because it does not know the phone. A computer that shares no folder has a cross that removes it.
+3. **Each computer has a row with its state:** Adding, Looking for it, Not found yet after a minute, No network, Found. Waiting for approval, Connected, Ready with its number of folders. For computers not found yet a card says what to check on them, and the approval steps close unless another computer still waits for approval, so that the card is in view; the search goes on, and Look again dials them at once. Found means that the computer answered in this session and closed the connection because it does not know the phone. A computer that shares no folder has a cross that removes it.
 4. **Folders come by themselves** from the computers of the setup, one at a time, each after its offer has held for a second and only while the app is on the screen. Nothing downloads until the user turns on files. Folders are receive-only with ignore `*` and an empty selection; Syncthing's Auto Accept stays off. A folder shared by several computers is one row. A folder with nothing selected, on the phone or waiting to be sent has a cross that removes it without a question. A failed accept has Try again.
 5. **These offers are asked,** with the folder and its computer, on Your computers, Files and the folder list:
    - from a computer that is not in the setup;
@@ -76,17 +76,33 @@ introduced device, the name of its introducer.
 ### 2. Opening the app
 
 1. The folder list or Files opens at once according to the folder count. Files shows any local copies and a "Connecting" status. A spinner shows while Syncthing starts and reads the list.
-2. When at least one device connects, the list refreshes and the status shows how many devices are connected.
-3. With no device connected the status is "No computer connected". Downloaded files stay usable, selection stays editable, and Sync and Download are disabled.
-4. In offline mode the app does not connect. The status is "Offline mode" with an action to turn it off, and the screen behaves as in step 3.
+2. When a computer connects, the list refreshes. With nothing to solve the status shows how many of the folder's computers are connected.
+3. With no computer connected the status is "Connecting…" for up to 15 seconds and then says why, such as "No computer found". Downloaded files stay usable, selection stays editable, and Sync and Download are disabled.
+4. In offline mode the app does not connect. The status is "Offline mode", its sheet turns it off, and the screen behaves as in step 3.
 5. Until a computer of the folder confirms the list on its current connection, the status says how old the stored list is, "List from 2 h ago", in place of "Synced … ago": when a computer of the folder last confirmed it. The app holds a Wi-Fi multicast lock while it is visible, so it hears the computers' announcements, and Syncthing dials the addresses each computer last connected on first.
 6. Pulling the list down in Files or the folder list dials the computers that are not connected now, without restarting Syncthing or touching a running transfer, and reads the list again. Where the Changes level does not allow the network, it also starts a Sync of changes once on this network; while roaming it asks first ("Refresh the list while roaming?"). The indicator stays until a computer of the folder sent its list, or for 30 seconds.
 7. For an empty listing still waiting for its first index, Files asks the user to connect a computer that shares the folder. With a folder peer connected, it shows progress for up to 30 seconds. After that it shows an empty folder if a browse succeeded, or "The file list is unavailable" if it could not read the list. A failed start or first refresh also shows the unavailable message when there is no listing to show.
 
 A folder offered later by any device appears as a banner on Files and on the folder list.
 Accept opens that folder once it is configured.
-Tapping the connection status opens a sheet with each computer and advice for connecting.
-If Syncthing could not start, the sheet offers Retry. It also offers Discovery and relays when the saved choice is unreadable.
+The status names the first thing that must go before anything can move. When it is solved, the next
+takes its place:
+
+1. Offline mode.
+2. Syncthing did not start, or stopped.
+3. No network.
+4. The network setting: the changes level does not allow this network, and no computer is connected on the local one. Not while a transfer the user asked for runs on it.
+5. No computer is added, or none has the folder any more.
+6. Connecting, for up to 15 seconds.
+7. No computer is connected: one answered but has not accepted the phone, one closed the connection over a folder password, or none was found.
+8. The connected computers cannot serve the folder: its password, a folder they no longer share, a folder paused there. Until Syncthing has said whether they share it, the status stays "Connecting…". The folder list skips these.
+9. The user's Pause or Stop, while something waits.
+10. Not enough space.
+11. The last sync failed, also over space that is free again.
+12. A change from the phone was not sent.
+
+Tapping the status or the bar's detail line opens a sheet with the reason, what to do about it, one
+button, and each computer with when it was last seen.
 
 ### 3. Browsing and selecting
 
@@ -104,13 +120,13 @@ If Syncthing could not start, the sheet offers Retry. It also offers Discovery a
 - Each row shows name, size and state. Folders show their total size. A partly selected folder shows how much of the total is selected.
 - Each row has a "keep on device" toggle. Toggling a folder applies to everything inside it, including files added to it later.
 - File states: not selected, selected and waiting for sync, downloading, on device, update available.
-- The bottom bar shows "Turn on what you want on this phone. It downloads by itself." when the selection and local library are empty. While bytes remain to download it shows the pending size. When the selected files are on the phone it says "Everything is on the device". The second line shows free space when Sync is available and can show why Sync is blocked when a network restriction applies.
+- The bottom bar shows "Turn on what you want on this phone. It downloads by itself." when the selection and local library are empty. While bytes remain to download it shows the pending size. With nothing to download or send there is no bar. The second line shows free space, or what holds the sync back.
 - An empty All files tab distinguishes a first index wait, Offline mode, a missing folder connection, an unavailable list and a removed folder. A successful empty browse shows "This folder is empty" after an index arrives or after about 30 seconds with a connected folder peer.
 - Each row has a menu: Download now (flow 6), Open, Open with, Share…, Save to Downloads, Rename…, Move…, Delete…, Details. Only the actions that apply to the file's state are shown. The switch removes a copy from the device (flow 4).
 - Changes from the phone, for a file on the phone in its current version (not one with an update available, which the computers would refuse) in a folder that takes them (a trusted computer shares it), with a name that has no control characters and no spaces at its ends, and for a folder whose every file is such a file (its row is On device):
   - Delete… asks "Delete “name”?" and says that the file, or the folder and everything in it, is deleted from this phone and from the computers; Delete queues the delete for every device.
   - Rename… asks for a new name in the same directory; Move… shows the folder's directories, with Up one level, and Move here; a folder cannot move into itself. A name a computer cannot create, or one taken in the destination ignoring case, is refused in the dialog and nothing is overwritten.
-  - Each change is sent by the next Sync (flow 5) or automatic sync, before any download. Until a computer has it, the file stays on the phone and its row stays as it is with the change and its state under the name and a greyed switch; its menu offers Cancel deletion, Cancel rename or Cancel move in place of the changes; the On device group's Remove says it waits for a computer; a folder's files likewise, and their cancel cancels the folder's change. A line under the tabs counts every waiting change and opens Pending changes, which lists each with its folder, state and Cancel. A change once confirmed is applied to the phone too: the file or folder is renamed or moved with its selection, or deleted. A folder change that finds something new in the folder on a computer is dropped, and the event log says so.
+  - Each change is sent by the next Sync (flow 5) or automatic sync, before any download. Until a computer has it, the file stays on the phone and its row stays as it is with the change and its state under the name and a greyed switch; its menu offers Cancel deletion, Cancel rename or Cancel move in place of the changes; the On device group's Remove says it waits for a computer; a folder's files likewise, and their cancel cancels the folder's change. A line under the tabs counts every waiting change and opens Pending changes, which lists each with its folder, state and Cancel. A change that failed says that it was not sent and why, also after a restart, until it is sent or cancelled; the bar offers Try again. A change once confirmed is applied to the phone too: the file or folder is renamed or moved with its selection, or deleted. A folder change that finds something new in the folder on a computer is dropped, and the event log says so.
   - When the queue of changes cannot be read, Files says so and offers Reset changes, which asks first: the changes no computer has are dropped, and files added on the phone stay in the app. Until then nothing is removed from the phone.
 - Share… sends a file on the device to another app, such as a messenger or mail (flow 8a).
 - Save to Downloads copies a file on the device to Download/Avoska in the phone's shared storage, where a file manager can open it, for example to install an APK. The copy is the user's own: sync does not track it, and the file in Avoska stays as it is. A name already taken gets a number, such as "Notes (1).pdf". A message says "Saved to Downloads/Avoska", or that the file could not be saved.
@@ -133,7 +149,7 @@ The bottom bar shows only when there is work: the size to download or the number
 4. The user may leave the app. Sync continues.
 5. On completion the bar returns to idle. The notification shows “Sync finished” for about 3 seconds while the app is visible. If Sync finishes in the background, the notification disappears after 30 seconds or when Avoska opens.
 
-Without any network Sync pauses with “Waiting for an allowed network” and goes on when a network returns. If the network changes to one the levels do not allow, Sync ends without a message, and the automatic runs (flow 5a) take its work; the bar offers Download now again. Large files that wait while changes may go are left for their network, and the bar names their level ("Large files download on Wi-Fi").
+Without any network Sync pauses with “Waiting for an allowed network” and goes on when a network returns. If the network changes to one the levels do not allow, Sync ends without a message, and the automatic runs (flow 5a) take its work; the bar offers Download now again. Large files that wait while changes may go are left for their network, and the bar names their level ("Large files wait for Wi-Fi").
 
 Files that changed on other devices and are selected on the phone are downloaded again in the same sync.
 
@@ -181,7 +197,7 @@ Avoska is a share target for one file or several, of any type, from any app (`AC
 | Running | Progress bar, downloaded and total size. An automatic sync shows files and size done of the total. | Pause and Stop; an automatic sync has Stop |
 | Paused | “Sync paused”, with progress. An automatic sync paused by the network shows none. | Resume for a user-started transfer, Stop |
 | Finished | “Sync finished” and the number of files. Visible for about 3 seconds when Avoska is on screen. A background notification disappears after 30 seconds or when the app opens. | Tap opens the app |
-| Failed | Connection lost, out of space, or “Sync failed”. An automatic sync reports only out of space. | Tap opens the app |
+| Failed | “Sync failed” or “Sync stopped”, and the reason: no computer for 10 minutes, the space needed, no computer could send a file, the phone could not save one, the list could not be read, or Android did not start the sync. An automatic sync reports only out of space. | Tap opens the app |
 
 Tapping the notification opens Files. Stop removes the notification. Pause and Stop keep partial downloads. When a Pause or Stop cannot be saved, the download goes on and the app says so: in Files or the folder list, or in a short message after the notification's action.
 
@@ -246,7 +262,7 @@ The notification does not promise a time: a run is not started or made longer to
 - Back up to Google: a switch, on by default. Android's backup keeps the computers, folders and settings, and this phone's ID. After a reinstall on the same phone everything comes back under the same ID and no computer has to accept it again; a folder with a password asks for it once. On another phone, or after a factory reset, the phone gets a new ID.
 - Save backup…: writes a file with the computers, folders, selection and settings. With Include this phone's ID and folder passwords it also holds those and needs a password. Changes not sent yet are not in it. The ID and the folder passwords come from Syncthing, so with a folder password the dialog asks to turn Offline mode off first.
 - Restore from backup…, also on the first screen: checks the whole file, then asks what to restore. A wrong password or a damaged file changes nothing. If the file holds an ID, the user chooses which one the phone has. Keep the previous ID is for a user who knows that no other phone uses it, because two phones with one ID keep disconnecting each other: the computers then connect without a question, computers already on the phone have to accept it again, and a running sync finishes before the phone changes its ID. The other choice restores everything else in the file, folder passwords included, and each added computer accepts the phone once. An ID that is damaged or belongs to one of the phone's computers is not offered; the dialog says that the phone keeps its own.
-- About: version, open-source licences, View report and Send diagnostics, and View log: recent sync, automatic sync, connection and pairing events with their time and the reason of each error, newest first. For automatic sync this includes runs that did not start, left files for later or were stopped by Android. Files that went from the phone because a computer deleted or renamed them are one line with their number.
+- About: version, open-source licences, View report and Send diagnostics, and View log: recent sync, automatic sync, connection and pairing events with their time and the reason of each error, newest first, in plain words with the names of computers and folders and never of files. The report keeps the IDs and the technical causes, and events about links and probes, which the screen leaves out. For automatic sync this includes runs that did not start, left files for later or were stopped by Android. Files that went from the phone because a computer deleted or renamed them are one line with their number.
 - Reset Avoska…, the last row: returns the phone to the first start. The first dialog says what goes (the phone's ID, computers, folders and their passwords, settings, downloaded files) and that files on the computers stay. It warns with the number of changes not sent yet, says that the computers still list the old ID when there are any, and that a reinstall before Android's next backup can bring the old ID and computers back when a copy can exist. Save backup… opens the usual dialog and returns. After a second question Avoska closes; opened again, it shows the first screen under a new ID. If Android refuses, the dialog says so and nothing has changed, or that the reset goes on at the next start when it cannot be taken back.
 
 Permissions are requested at the moment they are needed, following Android guidance: camera on Scan, notifications on the first download of selected content, automatic or with Sync, or the first Download now.

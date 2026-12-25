@@ -10,7 +10,10 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.ViewModel
@@ -98,6 +101,9 @@ class FoldersViewModel(
 
     /** Every folder's changes from the phone that no computer has confirmed, for the strip that opens them. */
     val changesSummary = pendingChangesSummary(engine, viewModelScope)
+
+    /** The unconfirmed changes from the phone; none while the queue cannot be read. */
+    val phoneChanges = engine.phoneChanges
     private val listRefresh = ListRefresh(engine, viewModelScope, folderId = null)
     val refreshing = listRefresh.refreshing
     private val onceState = MutableStateFlow<OnceConfirm?>(null)
@@ -129,6 +135,9 @@ class FoldersViewModel(
     fun sync() { engine.startSync() }
     fun pause() { if (!engine.pauseSync()) notChanged.value = true }
     fun resume() { engine.resumeSync() }
+
+    /** The status sheet's Resume: a pause can outlast the sync it ended, which then starts again. */
+    fun resumeHeld() { if (!engine.resumeSync()) sync() }
     fun stop() { if (!engine.stopSync()) notChanged.value = true }
     fun syncNotChangedShown() { notChanged.value = false }
 }
@@ -153,8 +162,12 @@ fun FoldersScreen(
     connectRequests: Int = 0,
     /** Opens the Pending changes screen from the strip of changes. */
     onOpenChanges: () -> Unit = {},
-    /** Opens Your computers from the Finish setup banner. */
+    /** Opens Your computers from the Finish setup banner and the status sheet. */
     onFinishSetup: () -> Unit = {},
+    /** Opens View log from the status sheet. */
+    onViewLog: () -> Unit = {},
+    /** Opens the files on the phone, the largest first. */
+    onStorage: () -> Unit = {},
 ) {
     val status by viewModel.status.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -196,17 +209,42 @@ fun FoldersScreen(
     LaunchedEffect(acceptance.accepted, active) {
         if (active && acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
     }
+    val phoneChanges by viewModel.phoneChanges.collectAsStateWithLifecycle()
+    val details = status.syncDetails(prefs, changes = phoneChanges)
+    var showStatus by rememberSaveable { mutableStateOf(false) }
+    if (showStatus) {
+        SyncStatusSheet(
+            details,
+            StatusActions(
+                onTurnOffOffline = viewModel::turnOffOffline,
+                onRetryStart = viewModel::retryEngineStart,
+                onNetworkServers = onOpenNetworkServers,
+                onChangesNetwork = onSyncNetwork,
+                onComputers = onFinishSetup,
+                onLookAgain = viewModel::refresh,
+                onFolderPassword = { folder, device -> onFolderPassword(folder, device, false) },
+                onResume = viewModel::resumeHeld,
+                onSync = viewModel::barAction,
+                onFreeSpace = onStorage,
+                onChanges = onOpenChanges,
+                onViewLog = onViewLog,
+                onSettings = onOpenSettings,
+            ),
+            status.folders.associate { it.id to it.label },
+            ageText = null,
+            onDismiss = { showStatus = false },
+        )
+    }
     Scaffold(
         topBar = {
-            FilesTopBar(
-                stringResource(R.string.app_name), status.connectionDetails(prefs), onBack, onOpenSettings,
-                viewModel::retryEngineStart, onOpenNetworkServers,
-            ) { SearchAction(onSearch) }
+            FilesTopBar(stringResource(R.string.app_name), details, onBack, onOpenSettings, onOpenStatus = { showStatus = true }) {
+                SearchAction(onSearch)
+            }
         },
         bottomBar = {
             SyncBottomBar(
                 syncBar(status), viewModel::barAction, viewModel::pause, viewModel::resume, viewModel::stop,
-                onSyncNetwork,
+                onSyncNetwork, details.reason, onOpenStatus = { showStatus = true },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },

@@ -12,10 +12,11 @@ forces a fresh loopback REST address and API key, enables GUI authentication,
 turns off usage and crash reporting and upgrades, and sets the protocol close
 timeout to one second. It returns once the REST API listens and Syncthing has
 added every folder that is not paused, so a change or a download can follow at
-once. Every folder gets no watcher, no periodic rescans,
-`ignorePerms` and no conflict copies. With a change journal in the home,
-`Start` first recovers the folder (see Changes from the phone); a journal it
-cannot read fails the start. `Start` also deletes what an `InstallIdentity`
+once. Every folder gets no watcher, no periodic rescans, `ignorePerms`, no
+conflict copies and Syncthing's trash can. Syncthing scans down to 1 MB of free
+storage instead of 1 %, so that a deletion works on a full phone. With a change
+journal in the home, `Start` first recovers the folder (see Changes from the
+phone); a journal it cannot read fails the start. `Start` also deletes what an `InstallIdentity`
 cut short left beside the pair. `Stop` waits for downloads, a change and
 Syncthing to stop. From its beginning Syncthing makes no new connection: one made
 while it stops could stay open, and the computer would refuse the next session
@@ -39,9 +40,11 @@ and errors. Calls that return data encode it as JSON or a single string.
 | `DownloadProgress(jobID)` | JSON with `state` (`running`, `completed`, `cancelled` or `failed`), an optional `error`, `bytesDone`, `bytesTotal` and `files`. Each file gives its name, byte counts, block reuse and fetch counts, and whether it is complete, along with its pinned `blocksHash`, `modTime` and `version`. The job’s `reason` is empty or the cause of a failure: `index-changed`, `no-space`, `peers-failed` (every connected provider failed to send a block) or `storage-error` (another local I/O error). |
 | `CancelDownload(jobID)` | Waits for the job to stop and its parts to close. Repeating cancellation for the latest job is safe. |
 | `StartChange(folder, changeJSON)` | A job ID. `changeJSON` is `{"id","kind","from","to","source"}`: kind `new` (`to`), `delete` (`from`) or `rename` (both); `id` is the app's queue entry; `source` is the file whose content the change publishes or removes, an absolute path inside the app-private directory and outside the engine home and the shared folders. Fails at once on invalid or Syncthing-reserved names, a path with control characters or spaces at its ends (an ignore line cannot hold it), a running download or change, a journal of another change, a missing source, or a folder that is not receive-only with `*`. A download is refused while a change runs. |
-| `ChangeProgress(jobID)` | JSON with `state` (`running`, `applied`, `superseded`, `refused`, `cancelled` or `failed`), `stage` (`adopt`, `switch`, `disk`, `scan`, `confirm`, `restore`), `reason` (`not-adopted` or `changed-before-switch` when refused; `no-space`, `storage-error` or `scan-timeout` or `syncthing-stopped` when failed), `error` (also on an applied change whose restore failed), `confirmedBy`, `partial` (a superseded rename whose new name is the phone's), `mine` (when superseded, the paths whose global entry is the phone's result), `bytesTotal`, `bytesDone` and, when applied with a destination, `result` with its `size`, `modTime`, `blocksHash` and `version`. |
+| `ChangeProgress(jobID)` | JSON with `state` (`running`, `applied`, `superseded`, `refused`, `cancelled` or `failed`), `stage` (`adopt`, `switch`, `disk`, `scan`, `confirm`, `restore`), `reason` (`not-adopted` or `changed-before-switch` when refused; `no-space`, `storage-error` or `scan-timeout` or `syncthing-stopped` when failed), `spaceNeeded` and `spaceFree` in bytes (with `no-space`, when known before a copy), `error` (also on an applied change whose restore failed), `confirmedBy`, `partial` (a superseded rename whose new name is the phone's), `mine` (when superseded, the paths whose global entry is the phone's result), `bytesTotal`, `bytesDone` and, when applied with a destination, `result` with its `size`, `modTime`, `blocksHash` and `version`. |
 | `CancelChange(jobID)` | Ends the change at any stage and waits until the folder is receive-only with `*` and the copies are gone; other calls go on meanwhile. Once the change is on disk, the index is read once more, and a change a computer has ends `applied`. Each scan is bounded; if the restore fails, Syncthing stops, so the next `Start` restores it. |
+| `RestoreMoved(home)` | Moves the files that a delete cut short left in Syncthing's folder back to the library, from the journal in the home; without one it does nothing. The app calls it at each start before it reads its list of files. A file that cannot go back stays for the next call. Fails with a journal it cannot read, and then moves nothing. Fails while Syncthing runs. |
 | `SetChangeHoldForTest(stage)`, `ResumeChangeForTest(jobID)` | Make later changes wait after a stage (`held` in the progress) and let a held one go on. Only tests call them. |
+| `SetFreeSpaceForTest(bytes)` | Makes later changes find this much free space; a negative number turns it off. Only tests call it. |
 | `AnnounceKnown(knownJSON)` | Sends Syncthing's local discovery, on loopback, an announcement of each configured device's remembered direct addresses (`{"<device ID>": ["tcp://ip:port", …]}`), so its next dial tries them. They only add a first candidate: a device discovery already has addresses for is skipped, since an announcement replaces its entry, and so is an address whose last dial in this session failed after the device was last seen (`/rest/stats/device`): a failure before its latest connection is outdated. The entry lives in the discovery cache for 90 seconds; the configured addresses stay as they are. Relay and unspecified remembered addresses, unknown devices and this device are skipped. It sends nothing unless Syncthing's own IPv4 local discovery runs without an error, so another program on the port gets nothing. |
 | `ProbeLocal(devicesJSON, timeoutMillis)` | Without Syncthing running, listens on Syncthing's local discovery port (IPv4 broadcast and IPv6 multicast, `lib/beacon`) for the device IDs in the JSON array. Sends one announcement under a random device ID and instance ID with no addresses, so a computer that hears it answers at once and nothing names the phone. Returns once every device was heard or at the timeout: JSON mapping each device heard to the subnets of the phone's interfaces it was heard on. Fails while Syncthing or another probe runs; `Start` ends a running probe first. |
 | `DialNow()` | Pauses and resumes every configured device that is not connected or paused, so Syncthing dials it at once instead of at its next redial. Established connections are left alone; one that finishes its handshake between the check and the pause is closed and dialed again at once. Both changes happen under the bridge lock. Syncthing can save the config in between, so the paused devices are first listed in `dial-now-paused.json` in the home, and the next `Start` resumes them and deletes the list. The list is written and its directory synced before the pause; a list `Start` cannot read is kept and resumes nothing; one that does not parse resumes every paused device and is deleted. |
@@ -58,14 +61,25 @@ The phone's shared directories keep `.stignore` set to `*`.
 ### Changes from the phone
 
 A change runs in stages. `adopt`: write the journal
-(`phone-change.json` in the home: folder, paths, their parent directories);
-copy the source, with its modification time, to each path the computers have
-as a file and create their existing parents; unignore exactly the paths and
+(`phone-change.json` in the home: folder, paths, their parent directories, and
+the files a delete moves); copy the source, with its modification time, to each
+path the computers have as a file and create their existing parents; unignore exactly the paths and
 their parents (glob characters escaped); full scan while receive-only. An
 identical copy takes the global version; anything else is refused. `switch`:
 send-only, a scan of the paths (it queues behind the restart's full scan),
 then each path is checked again, since Syncthing could pull a computer's file
 until the switch. `disk`: the rename, removal or copy. `scan`: the paths.
+Every change needs 4 MB free beside its copies, for the scans, the database and
+the journal, else it fails with `no-space` before anything moves.
+A delete renames its source into the folder instead of copying it, so it needs
+no other space; only a file with the indexed size and blocks is moved. `disk`
+renames it back and syncs both directories before `scan` announces that the
+folder has it no more, and the app deletes it once the change is applied. A file
+that a pull deleted or replaced in the folder before the switch comes back from the trash can. Only a file with
+the size and the blocks in the journal goes back; size and time together prove
+it without a read. When neither place has it, computers replaced it more than
+once, or past the trash can: nothing goes back, and the change is refused as
+`changed-before-switch`.
 A directory change (`"directory": true`) deletes or renames a directory with
 the files and subdirectories it lists, each file with its own source, in one
 switch: every directory is unignored exactly too, the index may hold nothing
@@ -79,9 +93,12 @@ of the folder has it. Old directories are waited for 10 seconds more on that
 device, since a computer keeps one that holds files it ignores. If
 a computer's change won for a path, the paths that are the phone's result
 still reach a computer first. `restore`: `*`, receive-only, full scan, the
-copies removed, the journal deleted. With a journal, `Start` sets the folder
-receive-only with `*`, removes the copies and deletes the journal before any
-folder runs; the app then runs the change again, which completes an earlier
+moved files back in the library, the copies and the temporary files of a pull
+cut short removed, the journal deleted. If that fails, `restore` stops Syncthing,
+moves the files back and keeps the journal; `CancelChange` then returns the
+error. With a journal, `Start` moves the files
+back, sets the folder receive-only with `*`, removes the copies and deletes the
+journal before any folder runs, and fails if a file cannot go back; the app then runs the change again, which completes an earlier
 attempt's result or makes the change anew.
 
 Syncthing keeps a file's block size when the file grows or shrinks past a

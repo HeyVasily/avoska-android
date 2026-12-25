@@ -3,7 +3,6 @@ package app.avoska.ui.files
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.Setup
-import app.avoska.R
 import app.avoska.SortOrder
 import app.avoska.engine.Connection
 import app.avoska.ui.pairing.AcceptMemory
@@ -243,25 +242,26 @@ class FilesViewModelTest {
         }
     }
 
+    /** A connected computer that does not have this folder cannot bring its files. */
     @Test
-    fun disconnectedStatusListsTheComputersAndSuggestsConnectingThem() {
-        val disconnected = engine.status.value.copy(
-            connection = Connection.NoDevice,
-            devices = engine.status.value.devices.map { it.copy(connected = false) },
-        )
-        val wrapped = object : SyncEngine by engine {
-            override val status = MutableStateFlow(disconnected)
+    fun filesLooksAtTheComputersOfItsOwnFolder() {
+        val status = engine.status.value.let { s ->
+            s.copy(
+                devices = s.devices.map { it.copy(connected = it.id == DemoData.HOME_PC_ID) },
+                folders = s.folders.map { if (it.id == DemoData.FOLDER_ID) it.copy(deviceIds = listOf(DemoData.LAPTOP_ID, DemoData.NAS_ID)) else it },
+                connection = Connection.Online(1, 3),
+            )
         }
-        val model = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "")
-        val details = model.uiState.value.connectionDetails
-        assertEquals(disconnected.devices, details.devices)
-        assertEquals(R.string.status_advice_connect, details.advice)
-        assertFalse(details.canRetry)
-        assertFalse(details.canOpenDiscovery)
+        val wrapped = object : SyncEngine by engine {
+            override val status = MutableStateFlow(status)
+        }
+        val details = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.details
+        assertEquals(listOf(DemoData.LAPTOP_ID, DemoData.NAS_ID), details.computers.map { it.id })
+        assertEquals(SyncReason.NotFound(localOnly = false), details.reason)
     }
 
     @Test
-    fun startupFailureCanRetryAndOffersDiscoveryForAnUnreadableChoice() {
+    fun startupFailureCanBeRetriedAndNamesAnUnreadableChoiceOfServers() {
         val wrapped = object : SyncEngine by engine {
             override val status = MutableStateFlow(engine.status.value.copy(connection = Connection.Failed("test")))
             var retries = 0
@@ -271,17 +271,11 @@ class FilesViewModelTest {
         try {
             settingsFile.writeText("networkServers=INVALID")
             val model = modelFor(wrapped, AppSettings(settingsFile), DemoData.FOLDER_ID, "")
-            val failed = model.uiState.value.connectionDetails
-            assertTrue(failed.canRetry)
-            assertTrue(failed.canOpenDiscovery)
-            assertEquals(R.string.network_servers_unreadable, failed.advice)
+            assertEquals(SyncReason.EngineFailed(serversUnreadable = true), model.uiState.value.details.reason)
             model.retryEngineStart()
             assertEquals(1, wrapped.retries)
-
-            val readable = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.connectionDetails
-            assertTrue(readable.canRetry)
-            assertFalse(readable.canOpenDiscovery)
-            assertEquals(R.string.status_advice_retry, readable.advice)
+            val readable = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.details
+            assertEquals(SyncReason.EngineFailed(serversUnreadable = false), readable.reason)
         } finally {
             settingsFile.delete()
         }

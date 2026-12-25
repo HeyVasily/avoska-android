@@ -10,9 +10,13 @@ import app.avoska.backup.BackupSettings
 import app.avoska.backup.RestorePreview
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
+import app.avoska.diagnostics.LogNotice
+import app.avoska.diagnostics.TransferProblem
 import app.avoska.engine.AddFilesResult
+import app.avoska.engine.ChangeProblem
 import app.avoska.engine.DataUsed
 import app.avoska.engine.DemoData
+import app.avoska.engine.DemoState
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.Device
 import app.avoska.engine.EngineTrace
@@ -46,6 +50,7 @@ import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.MenuAction
 import app.avoska.ui.files.OpenRequest
 import app.avoska.ui.pairing.ScannedCode
+import app.avoska.ui.pairing.SEARCH_MILLIS
 import app.avoska.ui.pairing.SetupViewModel
 import app.avoska.ui.settings.BackupDialog
 import app.avoska.ui.settings.BackupFlowViewModel
@@ -58,6 +63,8 @@ import app.avoska.ui.share.ShareActivity
 import app.avoska.ui.share.ShareViewModel
 import java.io.File
 import java.io.FileOutputStream
+import java.net.SocketTimeoutException
+import java.time.Duration
 import java.time.Instant
 import java.time.YearMonth
 import kotlin.io.path.createTempDirectory
@@ -78,6 +85,10 @@ object DebugHooks {
 
     /** The backup agent also counts the local test transport's fake encryption (SettingsBackupAgentTest). */
     internal const val fakeBackupEncryption = true
+
+    /** How long the setup of computers looks for one before it helps; a scene has no minute to wait. */
+    internal var searchMillis = SEARCH_MILLIS
+        private set
 
     /**
      * Records the device's boot count before the object graph is built, through which every read
@@ -125,7 +136,8 @@ object DebugHooks {
         "files-tap-download", "files-metered-download", "files-partly-selected",
         "folders", "files", "files-first", "files-getting-list", "files-empty", "files-on-device", "files-syncing", "files-syncing-small", "files-menu", "files-menu-small", "files-search", "folders-search", "files-sort-menu", "files-remove", "files-offline", "files-no-player", "files-allow-installs",
         "files-delete", "files-rename", "files-changes", "files-changes-menu", "pending-changes", "files-request", "pending-request", "setup-request", "computer-rename", "computer-ignored", "files-folder-menu", "files-folder-download", "files-folder-delete", "share",
-        "files-bar-mobile", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-both", "files-once-send", "files-once-roaming",
+        "files-bar-mobile", "files-bar-mobile-small", "files-bar-large-wait", "files-bar-send", "files-bar-failed", "files-once", "files-once-both", "files-once-send", "files-once-roaming",
+        "status-wifi", "status-not-found", "status-not-found-small", "status-folder-paused", "files-failed", "pending-changes-failed", "setup-not-found", "setup-not-found-small",
         "settings", "settings-backup", "backup-save", "backup-save-id", "backup-password", "backup-restore", "backup-restore-refused", "backup-restore-first", "settings-reset", "reset", "reset-confirm", "reset-small", "reset-confirm-small", "restore-notice", "changes-network", "large-network", "large-file-size", "data-used", "view-log", "network-servers", "network-servers-addresses", "network-servers-custom", "device-id", "add-device", "setup-waiting", "setup-folders", "setup-offers", "setup-scanner", "files-finish-setup", "files-selection-lost",
         "folder-password", "folder-password-wrong", "files-stale-list", "files-refreshing", "player", "player-bar",
         // Google Play screenshots (docs/store/) on StoreDemoData's mixed files.
@@ -178,15 +190,18 @@ object DebugHooks {
             "files-folder-menu" -> files.also { filesAction = { it.showMenu(ref("Series")) } }
             "files-folder-download" -> files.also { filesAction = { it.showMenu(ref("Courses")) } }
             // The bar on a network the levels keep work off, and the one-time question.
-            "files-bar-mobile", "files-once", "files-once-both" -> files.also {
+            "files-bar-mobile", "files-bar-mobile-small", "status-wifi", "files-once", "files-once-both" -> files.also {
                 val waits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI, TransferClass.LARGE to NetworkWait.WIFI)
+                // Over mobile data the app connects to no computer until the user says so.
+                if (!name.startsWith("files-once")) engine.reset(awayFrom(Duration.ofMinutes(25), Duration.ofHours(3), Duration.ofDays(12)))
                 if (name == "files-once-both") {
                     // A 50 MB video added on the phone waits with the downloads.
                     engine.showNetwork(NetworkLevel.WIFI_MOBILE, waits, queuedChanges = 1, queuedSendBytes = 50_000_000L)
                 } else {
                     engine.showNetwork(NetworkLevel.WIFI_MOBILE, waits)
                 }
-                if (name != "files-bar-mobile") filesAction = { it.barAction() }
+                if (name == "status-wifi") filesAction = { it.showStatus() }
+                if (name.startsWith("files-once")) filesAction = { it.barAction() }
             }
             "files-once-roaming" -> files.also {
                 engine.showNetwork(NetworkLevel.EVERYWHERE, mapOf(TransferClass.CHANGES to NetworkWait.NOT_ROAMING, TransferClass.LARGE to NetworkWait.NOT_ROAMING))
@@ -207,6 +222,33 @@ object DebugHooks {
                 if (name == "files-once-send") filesAction = { it.barAction() }
             }
             "files-bar-failed" -> files.also { engine.showNetwork(NetworkLevel.WIFI, emptyMap(), failure = SyncFailure.CONNECTION_LOST) }
+            // The computers were last seen a while ago, and one never connected; Background sync is off.
+            "status-not-found", "status-not-found-small" -> files.also {
+                engine.reset(awayFrom(Duration.ofHours(3), Duration.ofDays(12), null))
+                container.settings.setBackgroundSync(false)
+                filesAction = { it.showStatus() }
+            }
+            "status-folder-paused" -> files.also {
+                val start = DemoData.initialState()
+                engine.reset(
+                    start.copy(
+                        connecting = false,
+                        devices = start.devices.map { it.copy(connected = it.id == DemoData.HOME_PC_ID, lastSeen = it.lastSeen ?: Instant.now().minus(Duration.ofDays(2))) },
+                        folders = start.folders.map { it.copy(pausedOn = setOf(DemoData.HOME_PC_ID)) },
+                    ),
+                )
+                filesAction = { it.showStatus() }
+            }
+            // A failed sync, and each reason a change from the phone is not sent for.
+            "files-failed", "pending-changes-failed" -> {
+                engine.renameFile(DemoData.FOLDER_ID, "Altai trip 2024.mp4", "Altai trip, August 2024.mp4")
+                engine.deleteEverywhere(DemoData.FOLDER_ID, "Notes.pdf")
+                engine.deleteEverywhere(DemoData.FOLDER_ID, "Series")
+                engine.showNetwork(NetworkLevel.WIFI, emptyMap(), failure = SyncFailure.NOT_SENT)
+                engine.failChange("Altai trip 2024.mp4", ChangeProblem(ChangeProblem.Reason.NO_SPACE, 3_100 * MB, 1_200 * MB))
+                engine.failChange("Notes.pdf", ChangeProblem(ChangeProblem.Reason.NOT_CONFIRMED))
+                if (name == "files-failed") files else files + Screen.PendingChanges
+            }
             "files-search" -> files.also {
                 filesAction = {
                     it.search.open()
@@ -380,6 +422,13 @@ object DebugHooks {
                 files
             }
             "setup-waiting", "setup-folders", "setup-offers", "files-finish-setup" -> setupStack(container, engine, name)
+            // One computer is connected; the other was looked for as long as the app waits before it helps.
+            "setup-not-found", "setup-not-found-small" -> listOf(Screen.Computers).also {
+                searchMillis = 0
+                val computers = listOf(Device(DemoData.HOME_PC_ID, "Home PC", connected = true), Device(DemoData.SCANNED_DEVICE_ID, null, connected = false))
+                engine.reset(DemoData.initialState().copy(files = emptyMap(), devices = computers, folders = emptyList(), connecting = false))
+                container.settings.updateSetup { Setup(computers.map { it.id }.toSet()) }
+            }
             // The scanner after two codes; dev/screenshots.sh grants the camera.
             "setup-scanner" -> listOf(Screen.Computers).also {
                 engine.reset(DemoData.initialState().copy(files = emptyMap(), devices = emptyList(), folders = emptyList(), connecting = false))
@@ -391,6 +440,15 @@ object DebugHooks {
             }
             else -> files
         }
+    }
+
+    /** The demo with no computer connected, each last [seen] so long ago, or never. */
+    private fun awayFrom(vararg seen: Duration?): DemoState {
+        val start = DemoData.initialState()
+        return start.copy(
+            connecting = false,
+            devices = start.devices.zip(seen) { device, ago -> device.copy(connected = false, lastSeen = ago?.let { Instant.now() - it }) },
+        )
     }
 
     /**
@@ -466,19 +524,34 @@ object DebugHooks {
     /** Replaces this process's log with one that holds a few days of fixed events. */
     private fun logDemoEvents() {
         DiagnosticLog.open(createTempDirectory("demo-log").toFile())
-        fun log(time: String, message: String) =
-            DiagnosticLog.record(DiagnosticLog.TAG, message, Instant.parse(time).toEpochMilli())
-        val laptop = DiagnosticText.shortId(DemoData.LAPTOP_ID)
-        log("2026-12-11T18:02:00Z", "Computer $laptop added")
-        log("2026-12-11T18:02:20Z", "Computer $laptop connected")
-        log("2026-12-11T18:05:00Z", "Download published: ${DiagnosticText.file("talk.mp4", 1_200 * MB)}, blocks reused=0, fetched=600")
-        log("2026-12-11T18:05:10Z", DiagnosticText.outcome(SyncKind.SYNC, TransferResult.Finished(1)))
-        log("2026-12-12T02:10:00Z", DiagnosticText.outcome(SyncKind.UPDATE, TransferResult.Failed(SyncFailure.CONNECTION_LOST)))
-        log("2026-12-13T02:11:00Z", DiagnosticText.outcome(SyncKind.UPDATE, TransferResult.Failed(SyncFailure.OUT_OF_SPACE)))
-        log("2026-12-13T09:40:00Z", "Error during accepting a folder: RestHttpError HTTP 500")
-        log("2026-12-14T02:08:00Z", "Computer $laptop connected")
-        log("2026-12-14T02:09:00Z", "Computer $laptop disconnected")
-        log("2026-12-14T02:09:30Z", DiagnosticText.outcome(SyncKind.UPDATE, TransferResult.Failed(SyncFailure.OTHER), "SocketTimeoutException"))
+        fun log(time: String, message: String, notice: LogNotice? = null) =
+            DiagnosticLog.record(DiagnosticLog.TAG, message, Instant.parse(time).toEpochMilli(), notice)
+        fun run(time: String, kind: SyncKind, result: TransferResult, problem: TransferProblem? = null) =
+            log(time, DiagnosticText.outcome(kind, result, problem?.text), LogNotice.of(kind, result, problem))
+        val pc = DiagnosticText.shortId(DemoData.HOME_PC_ID)
+        val connected = LogNotice(LogNotice.Kind.CONNECTED, device = pc)
+        log("2026-12-11T18:02:20Z", "Computer $pc connected", connected)
+        run("2026-12-11T18:05:10Z", SyncKind.SYNC, TransferResult.Finished(1))
+        run("2026-12-12T02:10:00Z", SyncKind.UPDATE, TransferResult.Failed(SyncFailure.CONNECTION_LOST))
+        run("2026-12-13T02:11:00Z", SyncKind.UPDATE, TransferResult.Failed(SyncFailure.OUT_OF_SPACE))
+        log(
+            "2026-12-13T09:40:00Z", "Error during accepting a folder: RestHttpError HTTP 500",
+            LogNotice(LogNotice.Kind.FOLDER_NOT_ADDED, reason = LogNotice.Reason.REFUSED, folder = "Photos", device = pc),
+        )
+        log("2026-12-14T02:08:00Z", "Computer $pc connected", connected)
+        log("2026-12-14T02:09:00Z", "Computer $pc disconnected", LogNotice(LogNotice.Kind.DISCONNECTED, device = pc))
+        run("2026-12-14T02:09:30Z", SyncKind.UPDATE, TransferResult.Failed(SyncFailure.OTHER), TransferProblem(SocketTimeoutException()))
+        log(
+            "2026-12-14T08:10:00Z", "Change from the phone not sent (rename): no-space",
+            LogNotice(
+                LogNotice.Kind.CHANGE_NOT_SENT, LogNotice.Subject.RENAME, LogNotice.Reason.NO_SPACE,
+                DemoData.FOLDER_ID, amount = 3_100 * MB, free = 1_200 * MB,
+            ),
+        )
+        run(
+            "2026-12-14T08:12:00Z", SyncKind.SYNC, TransferResult.Failed(SyncFailure.NOT_SENT),
+            TransferProblem("no computer could send a file", DemoData.FOLDER_ID),
+        )
     }
 
     /**

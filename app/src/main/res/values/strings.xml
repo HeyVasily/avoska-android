@@ -17,12 +17,6 @@
         <item quantity="one">%1$d of %2$d device connected</item>
         <item quantity="other">%1$d of %2$d devices connected</item>
     </plurals>
-    <string name="status_offline">No computer connected</string>
-    <string name="status_advice_add">Add a computer in Settings to start syncing.</string>
-    <string name="status_advice_connect">Open Syncthing on your computer and check that both devices are online.</string>
-    <string name="status_advice_connecting">Keep Syncthing open on your computer while the phone connects.</string>
-    <string name="status_advice_offline">Turn off Offline mode to connect to your computers.</string>
-    <string name="status_advice_retry">Tap Retry to start Syncthing again.</string>
     <string name="status_offline_mode">Offline mode</string>
     <string name="status_engine_failed">Syncthing could not start</string>
     <string name="tab_all_files">All files</string>
@@ -63,15 +57,143 @@
     <string name="keep_on_device">Keep on device</string>
     <string name="more_actions">More actions for %1$s</string>
 
+    <!--
+      Why files do not arrive or changes do not leave. status_*: the line under the title of Files and in the sync bar. It fits
+      272 dp at twice the usual text size, about 17 letters: keep it as short as the English. sheet_*: the title and the text of
+      the sheet a tap on it opens.
+    -->
+    <!-- %1$d of the %2$d computers of this folder are connected. -->
+    <string name="status_online">%1$d of %2$d connected</string>
+    <string name="status_syncthing_failed">Syncthing failed</string>
+    <string name="status_no_network">No network</string>
+    <string name="status_waiting_wifi">Waiting for Wi-Fi</string>
+    <string name="status_metered_wifi">Metered Wi-Fi</string>
+    <string name="status_roaming">Waiting: roaming</string>
+    <string name="status_local_only">No local computer</string>
+    <string name="status_no_computers">No computers</string>
+    <string name="status_not_accepted">Not accepted yet</string>
+    <string name="status_not_found">No computer found</string>
+    <string name="status_password_wrong">Wrong password</string>
+    <string name="status_password_required">Password needed</string>
+    <string name="status_password_check">Check password</string>
+    <string name="status_not_shared">Folder not shared</string>
+    <string name="status_folder_paused">Folder is paused</string>
+    <string name="status_no_space">Not enough space</string>
+    <string name="status_connection_lost">Connection lost</string>
+    <string name="status_change_failed">Change not sent</string>
+    <!-- Accessibility: what a tap on the title and the status line does. -->
+    <string name="status_open">Show the sync status</string>
+    <plurals name="sheet_online">
+        <item quantity="one">%1$d of %2$d computer connected</item>
+        <item quantity="other">%1$d of %2$d computers connected</item>
+    </plurals>
+    <string name="sheet_offline_mode">Offline mode is on</string>
+    <string name="sheet_offline_mode_text">Avoska uses no network now.</string>
+    <string name="sheet_syncthing_failed">Syncthing is not running</string>
+    <string name="sheet_syncthing_failed_text">It could not start, or it stopped. Files on this phone still open.</string>
+    <!-- "Discovery and relays" as in the string network_servers. -->
+    <string name="sheet_servers_unreadable_text">The saved choice in Discovery and relays could not be read.</string>
+    <string name="choose_again">Choose again</string>
+    <string name="sheet_no_network_text">The phone has no Wi-Fi or mobile connection.</string>
+    <!-- Button: opens Android\'s network settings. -->
+    <string name="open_settings">Open Settings</string>
+    <string name="sheet_waiting_wifi_text">The phone is on mobile data. Avoska is set to sync on Wi-Fi.</string>
+    <!-- Android counts this Wi-Fi\'s data as limited. -->
+    <string name="sheet_metered_wifi">This Wi-Fi is metered</string>
+    <string name="sheet_metered_wifi_text">Android counts its data, as on a hotspot. Avoska is set to sync on unlimited Wi-Fi.</string>
+    <string name="sheet_roaming">The phone is roaming</string>
+    <string name="sheet_roaming_text">Avoska is set to sync on Wi-Fi and mobile data, but not while roaming.</string>
+    <string name="sheet_local_only">No computer on this network</string>
+    <!-- "Local only" as in the string level_local. -->
+    <string name="sheet_local_only_text">Avoska is set to Local only: it syncs with computers on the same network or hotspot.</string>
+    <string name="sheet_no_computers">No computers added</string>
+    <string name="sheet_no_computers_text">Add a computer to get its files.</string>
+    <!-- The phone has computers, and none of them has this folder any more. -->
+    <string name="sheet_folder_without_computers">No computer has this folder</string>
+    <string name="sheet_folder_without_computers_text">Share the folder from a computer to sync it again.</string>
+    <string name="add_a_computer">Add a computer</string>
+    <string name="sheet_connecting_text">Looking for your computers.</string>
+    <!-- %1$s is a computer\'s name. -->
+    <string name="sheet_not_accepted">%1$s has not accepted this phone</string>
+    <string name="sheet_not_accepted_text">It answered, but its Syncthing does not know this phone yet.</string>
+    <!-- Button: opens the steps that accept the phone on the computer. -->
+    <string name="show_how">Show how</string>
+    <string name="sheet_not_found_text">Check that the computer is on and online, that Syncthing runs there, and that this phone is not paused in it.</string>
+    <!-- "Discovery and relays" as in the string network_servers. -->
+    <string name="sheet_not_found_local_text">Discovery and relays is off, so Avoska looks only on this network.</string>
+    <string name="look_again">Look again</string>
+    <string name="sheet_password_wrong">Wrong folder password</string>
+    <!-- %1$s is a folder, %2$s a computer. -->
+    <string name="sheet_password_wrong_text">The password for %1$s does not match the one on %2$s.</string>
+    <string name="sheet_password_required">Folder password needed</string>
+    <!-- %1$s is a computer, %2$s a folder. -->
+    <string name="sheet_password_required_text">%1$s keeps %2$s encrypted.</string>
+    <string name="sheet_password_check">Check the folder password</string>
+    <!-- %1$s is a folder, %2$s a computer. -->
+    <string name="sheet_password_check_text">%1$s does not sync with %2$s because of its password.</string>
+    <!-- %1$s is a computer, %2$s a folder. -->
+    <string name="sheet_not_shared">%1$s does not share %2$s now</string>
+    <!-- Sharing is the tab of a folder in Syncthing: use Syncthing’s own translation, see pairing_confirm_step. -->
+    <string name="sheet_not_shared_text">To share it again, open the folder in Syncthing on %1$s, then Sharing, and tick this phone.</string>
+    <!-- %1$s is a folder, %2$s a computer. -->
+    <string name="sheet_folder_paused">%1$s is paused on %2$s</string>
+    <string name="sheet_folder_paused_text">Resume the folder in Syncthing there.</string>
+    <string name="sheet_paused">Sync is paused</string>
+    <string name="sheet_stopped">Sync is stopped</string>
+    <!-- What waits, as a sentence: %1$s is to_download, changes_to_send or both, such as "6.8 GB to download". -->
+    <string name="sheet_held_text">%1$s.</string>
+    <!-- Title of the sheet, line of the sync bar and message when Download now does not fit. %1$s is the missing amount, such as "1.8 GB". -->
+    <string name="space_needed">%1$s more space needed</string>
+    <!-- %1$s and %2$s are sizes. -->
+    <string name="sheet_no_space_text">%1$s to download, %2$s is free.</string>
+    <!-- Button: opens the files on the phone, the largest first. -->
+    <string name="free_up_space">Free up space</string>
+    <string name="sheet_connection_lost">The connection was lost</string>
+    <string name="sheet_connection_lost_text">No computer was connected for 10 minutes.</string>
+    <!-- Why a sync failed: title of the sheet, line of the sync bar and text of the notification "Sync failed". -->
+    <string name="failure_not_sent">No computer could send a file</string>
+    <string name="failure_not_sent_text">A computer is connected, but did not send it. It may be missing or still changing there.</string>
+    <string name="failure_storage">The phone could not save a file</string>
+    <string name="failure_storage_text">Its storage gave an error.</string>
+    <string name="failure_list_unread">The file list could not be read</string>
+    <string name="failure_list_unread_text">Syncthing did not give the list of a folder.</string>
+    <string name="failure_refused">Android did not start the sync</string>
+    <string name="failure_refused_text">Android refused the download.</string>
+    <!-- "Sync failed" without a cause the app can name. -->
+    <string name="sheet_failed_text">The log has the details.</string>
+    <!-- %1$s is a change, as in "Deleting Plan.pdf"; %2$s is a change_problem text. -->
+    <string name="sheet_changes_failed_text">%1$s: %2$s.</string>
+    <plurals name="sheet_changes_failed">
+        <item quantity="one">%1$d change was not sent</item>
+        <item quantity="other">%1$d changes were not sent</item>
+    </plurals>
+    <!-- When a computer of the sheet was last connected. -->
+    <string name="last_seen_just_now">Last seen just now</string>
+    <plurals name="last_seen_minutes_ago">
+        <item quantity="one">Last seen %1$d min ago</item>
+        <item quantity="other">Last seen %1$d min ago</item>
+    </plurals>
+    <plurals name="last_seen_hours_ago">
+        <item quantity="one">Last seen %1$d h ago</item>
+        <item quantity="other">Last seen %1$d h ago</item>
+    </plurals>
+    <string name="last_seen_yesterday">Last seen yesterday</string>
+    <plurals name="last_seen_days_ago">
+        <item quantity="one">Last seen %1$d day ago</item>
+        <item quantity="other">Last seen %1$d days ago</item>
+    </plurals>
+    <string name="never_connected">Never connected</string>
+    <!-- Last line of the sheet. "Background sync" as in the string background_sync. It opens Settings. -->
+    <string name="background_off">Background sync is off</string>
+    <!-- The same when the user restricted Avoska\'s background use in Android. It opens Avoska\'s page in Android\'s settings. -->
+    <string name="background_restricted">Android limits Avoska in the background</string>
+    <string name="background_limited_hint">Files sync while Avoska is open</string>
+
     <!-- Files: bottom bar -->
     <string name="to_download">%1$s to download</string>
     <!-- Sync bar title when files wait to download and changes from the phone wait to be sent: "6.8 GB to download · 1 change to send". %1$s is a size; %2$s is the changes_to_send text. -->
     <string name="to_download_and_send">%1$s to download · %2$s</string>
-    <string name="nothing_to_download">Everything is on the device</string>
     <string name="free_on_device">%1$s free on device</string>
-    <string name="block_no_device">No device connected</string>
-    <string name="block_not_enough_space_short">Not enough free space</string>
-
     <!-- Files: menu and dialogs -->
     <string name="action_open">Open</string>
     <string name="action_open_with">Open with</string>
@@ -274,6 +396,51 @@
     <string name="view_log">View log</string>
     <string name="view_log_empty">Nothing has been logged yet.</string>
     <string name="view_log_failed">Could not read the log.</string>
+    <!-- Lines of View log. %1$s is a computer's name. -->
+    <string name="log_connected">%1$s connected</string>
+    <string name="log_disconnected">%1$s disconnected</string>
+    <!-- %1$s is a folder, %2$s a computer, %3$s one of the log_reason texts, as in "Could not add Photos from Home PC: Syncthing refused it". -->
+    <string name="log_folder_not_added">Could not add %1$s from %2$s: %3$s</string>
+    <!-- What the lines below begin with: a kind of sync, or action_download_now. -->
+    <string name="log_sync">Sync</string>
+    <string name="log_automatic_sync">Automatic sync</string>
+    <string name="log_finished">%1$s finished</string>
+    <plurals name="log_finished_files">
+        <item quantity="one">%1$s finished: %2$d file downloaded</item>
+        <item quantity="other">%1$s finished: %2$d files downloaded</item>
+    </plurals>
+    <!-- %2$s is one of the log_reason texts, as in "Automatic sync stopped: no computer was found". -->
+    <string name="log_stopped">%1$s stopped: %2$s</string>
+    <string name="log_failed">%1$s failed: %2$s</string>
+    <!-- %2$s is a folder, as in "Sync failed in Movies: no connected computer could send a file". -->
+    <string name="log_failed_in">%1$s failed in %2$s: %3$s</string>
+    <string name="log_not_put_back">A file you are deleting is not back in its place yet. Avoska tries again when it next starts</string>
+    <string name="log_restricted">Android stopped automatic sync: background use is limited</string>
+    <!-- %1$s is a folder. -->
+    <string name="log_left_for_later">%1$s left for later: no computer sent its files for 5 minutes</string>
+    <!-- %1$s is log_video or log_document, %2$s its size, as in "Video downloaded, 1.2 GB". -->
+    <string name="log_downloaded">%1$s downloaded, %2$s</string>
+    <string name="log_video">Video</string>
+    <string name="log_document">Document</string>
+    <!-- A change from the phone: %1$s is one of the four words below, %2$s a folder, %3$s a log_reason or change_problem text. -->
+    <string name="log_change_not_sent">%1$s in %2$s not sent: %3$s</string>
+    <string name="log_change_dropped">%1$s in %2$s dropped: %3$s</string>
+    <string name="log_addition">New file</string>
+    <string name="log_deletion">Deletion</string>
+    <string name="log_rename">Rename</string>
+    <string name="log_move">Move</string>
+    <!-- Why it failed, after a colon. -->
+    <string name="log_reason_no_computer">no computer was found</string>
+    <string name="log_reason_no_space">not enough free space</string>
+    <!-- %1$s is what was needed, %2$s what was free. -->
+    <string name="log_reason_space">%1$s of free space needed, %2$s was free</string>
+    <string name="log_reason_not_sent">no connected computer could send a file</string>
+    <string name="log_reason_list_unread">the file list could not be read</string>
+    <string name="log_reason_no_answer">Syncthing did not answer</string>
+    <string name="log_reason_refused">Syncthing refused it</string>
+    <string name="log_reason_file_changed">the file changed on a computer first</string>
+    <string name="log_reason_folder_changed">the folder changed on a computer first</string>
+    <string name="log_reason_newer_change">a newer change on a computer won</string>
 
     <!-- Network levels of the "Sync changes on" and "Download large files on" screens, each with its hint. -->
     <string name="level_local">Local only</string>
@@ -372,6 +539,17 @@
     <!-- A computer's state on Your computers. -->
     <string name="computer_adding">Adding…</string>
     <string name="computer_looking">Looking for it…</string>
+    <!-- After a minute; the search goes on, and a card below says what to check. -->
+    <string name="computer_not_found">Not found yet</string>
+    <!-- Card under the computers on Your computers while one is not found: what to check on it. -->
+    <string name="checks_title">Check on the computer</string>
+    <string name="checks_online">1. It is on and online, and Syncthing is running.</string>
+    <!-- Actions and Show ID are the menu and its item in Syncthing: use Syncthing’s own translation, see pairing_confirm_step. %1$s is the first seven characters of the device ID. -->
+    <string name="checks_id">2. Its ID starts with %1$s. To see it, open Actions, then Show ID.</string>
+    <!-- The same when several computers are not found. -->
+    <string name="checks_ids">2. Its ID matches the one here. To see it, open Actions, then Show ID.</string>
+    <string name="checks_paused">3. This phone is not paused or ignored in its Syncthing.</string>
+    <string name="checks_keeps_looking">Avoska keeps looking while this screen is open.</string>
     <string name="computer_awaiting_approval">Found. Waiting for approval</string>
     <plurals name="computer_ready">
         <item quantity="one">Ready · %1$d folder</item>
@@ -440,22 +618,11 @@
     <!-- Downloaded amount out of the total, for example "2.3 of 6.8 GB". %1$s is a number already formatted for the locale ("2.3"), in the unit of the total. %2$s is the total with its unit ("6.8 GB"). Used in the sync bar, in a downloading file row and as the notification text. -->
     <string name="progress_sizes">%1$s of %2$s</string>
 
-    <!-- Second line of the sync bar and notification text while a sync is running but no device is connected at the moment. The download continues by itself as soon as a device connects. Ends with the ellipsis character. -->
-    <string name="sync_waiting_for_device">Waiting for a device…</string>
+    <!-- Second line of the sync bar and notification text while a sync is running but no computer is connected at the moment. The download continues by itself as soon as one connects. Ends with the ellipsis character. -->
+    <string name="sync_waiting_for_device">Waiting for a computer…</string>
 
-    <!-- Reason in the sync bar while changes wait for their network: the "Sync changes on" setting is "Wi-Fi" and the phone is on another network. "Wi-Fi" as in the string level_wifi. It sits next to buttons: as short as possible. -->
-    <string name="changes_wait_wifi">Changes sync on Wi-Fi</string>
-
-    <!-- Same place: the "Sync changes on" setting is "Wi-Fi + mobile" (as in the string level_wifi_mobile) and the phone is roaming. As short as possible. -->
-    <string name="changes_wait_not_roaming">Changes sync on Wi-Fi + mobile</string>
-
-    <!-- Same place: the "Sync changes on" setting is "Local only" (as in the string level_local) and no computer is on the same network or hotspot. As short as possible. -->
-    <string name="changes_wait_local">Changes sync on Local only</string>
-
-    <!-- Reason shown in the sync bar when the Sync or Resume button is unavailable: the phone has no network connection at all. -->
-    <string name="block_no_network">No network connection</string>
     <!-- Detail line in the sync bar: files over the "Large file size" wait because "Download large files on" is "Wi-Fi" (as in the string level_wifi). As short as possible. -->
-    <string name="large_wait_wifi">Large files download on Wi-Fi</string>
+    <string name="large_wait_wifi">Large files wait for Wi-Fi</string>
     <!-- Same place: "Download large files on" is "Wi-Fi + mobile" (as in the string level_wifi_mobile) and the phone is roaming. -->
     <string name="large_wait_not_roaming">Large files download on Wi-Fi + mobile</string>
     <!-- Same place: "Download large files on" is "Local only" (as in the string level_local) and no computer is on the same network. -->
@@ -600,11 +767,8 @@
     <!-- Notification title when a sync ended because of a lost connection or missing space, not because the user pressed Stop. If your language allows, use a word that differs from the Stop button. One line: keep under 30 characters. -->
     <string name="sync_stopped">Sync stopped</string>
 
-    <!-- Notification text under "Sync stopped": none of the user's other devices was reachable for several minutes. What was downloaded is kept. Tapping the notification opens the app. -->
-    <string name="notification_connection_lost_text">Connection to your other devices was lost. Open the app to continue.</string>
-
-    <!-- Notification text under "Sync stopped": the phone ran out of storage space during a sync. What was downloaded is kept. -->
-    <string name="notification_out_of_space_text">Not enough free space on this phone. Free up space, then open the app to continue.</string>
+    <!-- Notification text under "Sync stopped": the phone ran out of storage space during a sync. What was downloaded is kept. %1$s is the missing amount, such as "1.8 GB". -->
+    <string name="notification_out_of_space_text">%1$s more space needed on this phone.</string>
 
     <!-- Notification text under "Sync failed". Tapping the notification opens the app, whose button is then "Try again". -->
     <string name="notification_failed_text">Open the app to try again.</string>
@@ -660,15 +824,6 @@
 
     <!-- Reason in the sync bar, and notification text under "Sync paused", when offline mode is on. -->
     <string name="block_offline_mode">Sync is unavailable in offline mode</string>
-
-    <!-- Reason in the sync bar when the selected files need more space than the phone has. %1$s is the missing amount, for example "1.2 GB". Also the message when Download now does not fit. -->
-    <string name="block_not_enough_space">%1$s more free space needed</string>
-
-    <!-- Hint in the sync bar after a sync ended because no other device was reachable. -->
-    <string name="failure_connection_lost">Sync stopped: connection lost</string>
-
-    <!-- Hint in the sync bar after a sync ended because the phone ran out of storage space. -->
-    <string name="failure_out_of_space">Sync stopped: out of space</string>
 
     <!-- State of a file row: selected, will download by itself (automatic update or part of the running sync). -->
     <string name="state_waiting">Waiting</string>
@@ -830,6 +985,29 @@
     <string name="share_open_failed">A shared file could not be opened. Share it again from its app.</string>
     <string name="change_waiting">sent with the next Sync</string>
     <string name="change_confirmed">sent</string>
+    <!-- State of a change from the phone whose last attempt failed; the next Sync tries again. -->
+    <string name="change_not_sent">not sent</string>
+    <!-- %1$s is one of the change_problem texts, as in "not sent: no computer confirmed it". -->
+    <string name="change_not_sent_because">not sent: %1$s</string>
+    <!-- %1$s is what the change needs, %2$s what is free. -->
+    <string name="change_problem_space">%1$s of free space needed, %2$s is free</string>
+    <string name="change_problem_not_confirmed">no computer confirmed it</string>
+    <string name="change_problem_storage">the phone’s storage gave an error</string>
+    <string name="change_problem_other">Syncthing could not finish it</string>
+    <!-- The same on the one line of a row in Files, so in few words. -->
+    <string name="change_problem_space_short">not enough space</string>
+    <string name="change_problem_not_confirmed_short">not confirmed</string>
+    <string name="change_problem_storage_short">storage error</string>
+    <!-- Strip of changes from the phone on Files and the folder list: none of them was sent. One line. -->
+    <plurals name="changes_not_sent">
+        <item quantity="one">%1$d change not sent</item>
+        <item quantity="other">%1$d changes not sent</item>
+    </plurals>
+    <!-- Part of the strip of changes, as in "1 not sent · 2 wait for the next Sync". -->
+    <plurals name="changes_part_not_sent">
+        <item quantity="one">%1$d not sent</item>
+        <item quantity="other">%1$d not sent</item>
+    </plurals>
     <!-- Strip of changes from the phone on Files and the folder list: all of them wait for the next Sync. One line. -->
     <plurals name="changes_waiting">
         <item quantity="one">%1$d change waits for the next Sync</item>

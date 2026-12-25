@@ -338,6 +338,11 @@ data class SharedFolder(
     val listCurrent: Boolean = false,
     /** Something in it is selected, on the phone, or queued from the phone. */
     val inUse: Boolean = false,
+    /** Connected computers that do not share it with the phone any more, and those that paused it. */
+    val notSharedBy: Set<String> = emptySet(),
+    val pausedOn: Set<String> = emptySet(),
+    /** Connected computers of which Syncthing has not said yet whether they do either. */
+    val sharingUnknown: Set<String> = emptySet(),
 ) {
     /** A trusted computer shares it: an encrypted-only device never confirms a change. */
     val takesChanges: Boolean get() = deviceIds.any { it !in passwordDeviceIds }
@@ -412,7 +417,19 @@ fun runStage(starting: Boolean, changesLeft: Int, fileCount: Int): RunStage = wh
 }
 
 /** Flow 7: why the last sync ended without finishing. */
-enum class SyncFailure { CONNECTION_LOST, OUT_OF_SPACE, OTHER }
+enum class SyncFailure {
+    CONNECTION_LOST,
+    OUT_OF_SPACE,
+    /** A connected computer did not send a file: missing there, still changing, or unreadable. */
+    NOT_SENT,
+    /** The phone's storage failed. */
+    STORAGE,
+    /** Syncthing did not give the list of a folder. */
+    LIST_UNREAD,
+    /** Android did not take the job. */
+    REFUSED,
+    OTHER,
+}
 
 data class EngineStatus(
     val thisDeviceId: String,
@@ -454,6 +471,8 @@ data class EngineStatus(
     val offersRead: Boolean = listSource == ListSource.LIVE,
     /** Changes from the phone waiting to be sent: a Sync sends them even with nothing to download. */
     val queuedChanges: Int = 0,
+    /** Of [queuedChanges], those whose last attempt failed. */
+    val failedChanges: Int = 0,
     /** Bytes of the selected files whose class waits for its network ([networkWaits]). */
     val waitingBytes: Long = 0,
     /** Of [queuedChanges], those whose class waits for its network: all of them, or large new files. */
@@ -462,6 +481,10 @@ data class EngineStatus(
     val waitingSendBytes: Long = 0,
     /** The level the default network needs, null without one: what a one-time permission covers. */
     val network: NetworkLevel? = null,
+    /** The default network is Wi-Fi: a metered one is another phone's hotspot or limited, not mobile data. */
+    val onWifi: Boolean = false,
+    /** The session is young: computers that are not connected yet can still be connecting. */
+    val settling: Boolean = false,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
 

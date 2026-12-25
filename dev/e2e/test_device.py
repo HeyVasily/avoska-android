@@ -554,8 +554,8 @@ class FakeDeviceTest(unittest.TestCase):
     def test_network_pause_matches_the_reason_in_the_sync_bar(self):
         with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
             scenario = Scenario(self.out)
-        for reason, expected in (("Changes sync on Wi-Fi", True),
-                                 ("No network connection", True), ("Device paused", False)):
+        for reason, expected in (("Waiting for Wi-Fi", True),
+                                 ("No network", True), ("Device paused", False)):
             xml = f"""<hierarchy>
               <node text="Sync paused" bounds="[10,10][50,30]" />
               <node text="{reason}" bounds="[10,40][100,70]" />
