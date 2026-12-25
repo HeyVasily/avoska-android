@@ -17,7 +17,9 @@ once. Every folder gets no watcher, no periodic rescans,
 `Start` first recovers the folder (see Changes from the phone); a journal it
 cannot read fails the start. `Start` also deletes what an `InstallIdentity`
 cut short left beside the pair. `Stop` waits for downloads, a change and
-Syncthing to stop.
+Syncthing to stop. From its beginning Syncthing makes no new connection: one made
+while it stops could stay open, and the computer would refuse the next session
+for 150 seconds.
 `Running`, `Failure`, `APIAddress`, `APIKey` and `DeviceID` expose the
 instance status. Exported calls use strings for data, bools for lifecycle status,
 and errors. Calls that return data encode it as JSON or a single string.

@@ -203,6 +203,10 @@ func TestStartStop(t *testing.T) {
 		if !Running() || DeviceID() != myID.String() || APIKey() == "" {
 			t.Fatalf("cycle %d: running=%v id=%q", cycle, Running(), DeviceID())
 		}
+		gate, computer := instance.gate, protocol.DeviceID{1}
+		if gate.IgnoredDevice(computer) {
+			t.Fatalf("cycle %d: a running session refuses connections", cycle)
+		}
 		addr := APIAddress()
 		if testing.Verbose() {
 			t.Logf("cycle %d: start to REST %v", cycle, time.Since(t0))
@@ -214,6 +218,9 @@ func TestStartStop(t *testing.T) {
 		}
 		if Running() || APIAddress() != "" {
 			t.Fatalf("cycle %d: still running after Stop", cycle)
+		}
+		if !gate.IgnoredDevice(computer) {
+			t.Fatalf("cycle %d: a stopped session accepts connections", cycle)
 		}
 		if _, err := http.Get("http://" + addr + "/rest/noauth/health"); err == nil {
 			t.Fatalf("cycle %d: REST still answers after Stop", cycle)
