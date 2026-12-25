@@ -40,10 +40,9 @@ internal interface SyncthingProcess : Staging {
 
     /**
      * Moves the files of a deletion cut short from Syncthing's folder back to the library, while
-     * Syncthing is stopped. [queued]: the moves by the app's own queue, for an unreadable journal,
-     * which throws all the same.
+     * Syncthing is stopped. Throws when one cannot go back, or the bridge cannot read its journal.
      */
-    fun restoreMoved(home: File, queued: String): Unit = throw UnsupportedOperationException("changes from the phone")
+    fun restoreMoved(home: File): Unit = throw UnsupportedOperationException("changes from the phone")
 
     fun stop()
 
@@ -136,7 +135,7 @@ internal object BridgeProcess : SyncthingProcess {
     override fun installIdentity(home: File, identity: DeviceIdentity): String =
         Bridge.installIdentity(home.absolutePath, identity.cert, identity.key)
 
-    override fun restoreMoved(home: File, queued: String) = Bridge.restoreMoved(home.absolutePath, queued)
+    override fun restoreMoved(home: File) = Bridge.restoreMoved(home.absolutePath)
 
     override fun stop() = Bridge.stop()
 

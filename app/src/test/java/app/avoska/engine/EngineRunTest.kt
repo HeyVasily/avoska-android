@@ -854,7 +854,7 @@ class EngineRunTest {
             journal += "stop $deviceId"
         }
         val broughtBack = AtomicInteger()
-        override fun restoreMoved(home: File, queued: String) {
+        override fun restoreMoved(home: File) {
             check(!running) { "Syncthing is running" }
             broughtBack.incrementAndGet()
         }

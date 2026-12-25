@@ -1344,7 +1344,7 @@ internal class RestSyncEngine(
                 process.stop()
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
                 // Only after a change whose end failed: the bridge tried already, and the log says if it could not.
-                bringMovedFilesBack(process, home, changes.changes.value, catalogue.file)
+                bringMovedFilesBack(process, home)
                 trace.stopped(apiAddress)
                 live.update {
                     it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), offersRead = false,

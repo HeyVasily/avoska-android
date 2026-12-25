@@ -47,9 +47,9 @@ func movedFixture(t *testing.T, files map[string]string) (string, func(name stri
 	}
 }
 
-func contentHash(t *testing.T, content string, blockSize int) string {
+func contentHash(t *testing.T, content string) string {
 	t.Helper()
-	hash, err := blocksHashOf(context.Background(), strings.NewReader(content), blockSize, int64(len(content)))
+	hash, err := blocksHashOf(context.Background(), strings.NewReader(content), protocol.MinBlockSize, int64(len(content)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestRestoreMovedGoesOnAfterAFailure(t *testing.T) {
 	moved := movedFiles{Dir: "folders/x"}
 	for name, content := range map[string]string{"a/1": "one", "b/2": "two", "3": "three", "gone": "gone"} {
 		moved.Moved = append(moved.Moved, movedFile{
-			Path: name, Source: "library/x/" + name, Size: int64(len(content)), BlocksHash: contentHash(t, content, protocol.MinBlockSize),
+			Path: name, Source: "library/x/" + name, Size: int64(len(content)), BlocksHash: contentHash(t, content),
 		})
 	}
 	if err := restoreMoved(private, moved); err == nil {
@@ -92,24 +92,21 @@ func TestRestoreMovedGoesOnAfterAFailure(t *testing.T) {
 func TestRestoreMovedChecksTheContent(t *testing.T) {
 	const trash = "folders/x/" + trashName + "/f"
 	recorded := time.Unix(1_700_000_000, 123_000_000)
-	hash := contentHash(t, "mine", protocol.MinBlockSize)
+	hash := contentHash(t, "mine")
 	for name, tc := range map[string]struct {
 		files map[string]string
 		times map[string]time.Time
 		hash  string
 		want  string
-		fails bool
 	}{
-		"not replaced":                 {files: map[string]string{"folders/x/f": "mine"}, times: map[string]time.Time{"folders/x/f": recorded}, hash: "not read", want: "mine"},
-		"another time":                 {files: map[string]string{"folders/x/f": "mine"}, hash: hash, want: "mine"},
-		"replaced once":                {files: map[string]string{"folders/x/f": "them", trash: "mine"}, hash: hash, want: "mine"},
-		"replaced twice":               {files: map[string]string{"folders/x/f": "them", trash: "they"}, hash: hash},
-		"replaced past the trash can":  {files: map[string]string{"folders/x/f": "them"}, hash: hash},
-		"another file in the trash":    {files: map[string]string{"folders/x/f": "mine", trash: "them"}, hash: hash, want: "mine"},
-		"another size":                 {files: map[string]string{"folders/x/f": "theirs"}, times: map[string]time.Time{"folders/x/f": recorded}, hash: hash},
-		"its directory is a file":      {files: map[string]string{"folders/x": "them"}, hash: hash},
-		"no record of the content":     {files: map[string]string{"folders/x/f": "them"}, fails: true},
-		"no record, but size and time": {files: map[string]string{"folders/x/f": "mine"}, times: map[string]time.Time{"folders/x/f": recorded}, want: "mine"},
+		"not replaced":                {files: map[string]string{"folders/x/f": "mine"}, times: map[string]time.Time{"folders/x/f": recorded}, hash: "not read", want: "mine"},
+		"another time":                {files: map[string]string{"folders/x/f": "mine"}, hash: hash, want: "mine"},
+		"replaced once":               {files: map[string]string{"folders/x/f": "them", trash: "mine"}, hash: hash, want: "mine"},
+		"replaced twice":              {files: map[string]string{"folders/x/f": "them", trash: "they"}, hash: hash},
+		"replaced past the trash can": {files: map[string]string{"folders/x/f": "them"}, hash: hash},
+		"another file in the trash":   {files: map[string]string{"folders/x/f": "mine", trash: "them"}, hash: hash, want: "mine"},
+		"another size":                {files: map[string]string{"folders/x/f": "theirs"}, times: map[string]time.Time{"folders/x/f": recorded}, hash: hash},
+		"its directory is a file":     {files: map[string]string{"folders/x": "them"}, hash: hash},
 	} {
 		t.Run(name, func(t *testing.T) {
 			private, read := movedFixture(t, tc.files)
@@ -121,8 +118,8 @@ func TestRestoreMovedChecksTheContent(t *testing.T) {
 			moved := movedFiles{Dir: "folders/x", Moved: []movedFile{
 				{Path: "f", Source: "library/x/f", Size: 4, Time: recorded.UnixNano(), BlocksHash: tc.hash},
 			}}
-			if err := restoreMoved(private, moved); (err != nil) != tc.fails {
-				t.Fatalf("restore: %v", err)
+			if err := restoreMoved(private, moved); err != nil {
+				t.Fatal(err)
 			}
 			if got := read("library/x/f"); got != tc.want {
 				t.Fatalf("the library has %q, want %q", got, tc.want)
@@ -143,25 +140,6 @@ func TestRestoreMovedChecksTheContent(t *testing.T) {
 	}
 }
 
-// The app's record of a file that shrank past a block size limit has the hash
-// of larger blocks.
-func TestRestoreMovedWithAKeptBlockSize(t *testing.T) {
-	content := strings.Repeat("mine", protocol.MinBlockSize/2)
-	for file, want := range map[string]bool{content: true, strings.Repeat("them", protocol.MinBlockSize/2): false} {
-		private, read := movedFixture(t, map[string]string{"folders/x/f": file})
-		moved := movedFiles{Dir: "folders/x", Moved: []movedFile{{
-			Path: "f", Source: "library/x/f", Size: int64(len(content)), Time: 1,
-			BlocksHash: contentHash(t, content, 2*protocol.MinBlockSize),
-		}}}
-		if err := restoreMoved(private, moved); err != nil {
-			t.Fatal(err)
-		}
-		if got := read("library/x/f") != ""; got != want {
-			t.Fatalf("the file went back: %v, want %v", got, want)
-		}
-	}
-}
-
 // The cause of a failure goes to a log, which must not name a file.
 func TestCauseHasNoNames(t *testing.T) {
 	j := &changeJob{home: "/data/engine", dir: "/data/folders/x", items: []*changeItem{{from: "trip/Plan.pdf"}}}
@@ -175,41 +153,5 @@ func TestCauseHasNoNames(t *testing.T) {
 		if got := j.cause(err); got != want {
 			t.Errorf("%v: %q, want %q", err, got, want)
 		}
-	}
-}
-
-// Between two file systems the file is copied, if there is room, and stays in
-// the library.
-func TestMoveInCopiesBetweenFileSystems(t *testing.T) {
-	private, read := movedFixture(t, map[string]string{"library/x/d/1": "one"})
-	renameFile = func(*os.Root, string, string) error { return &os.LinkError{Op: "rename", Err: unix.EXDEV} }
-	t.Cleanup(func() {
-		renameFile = (*os.Root).Rename
-		SetFreeSpaceForTest(-1)
-	})
-	dir := filepath.Join(private, "folders/x")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	j := &changeJob{dir: dir, private: private, moved: movedFiles{Dir: "folders/x", Moved: []movedFile{{Path: "d/1", Source: "library/x/d/1"}}}}
-	it := &changeItem{from: "d/1", source: filepath.Join(private, "library/x/d/1"), size: 3, modTime: time.Now()}
-	SetFreeSpaceForTest(changeReserve + 2)
-	if err := j.moveIn(context.Background(), root, it); err == nil || read("folders/x/d/1") != "" {
-		t.Fatalf("copied without room: %v", err)
-	}
-	SetFreeSpaceForTest(changeReserve + 3)
-	if err := j.moveIn(context.Background(), root, it); err != nil {
-		t.Fatal(err)
-	}
-	if err := restoreMoved(private, j.moved); err != nil {
-		t.Fatal(err)
-	}
-	if read("library/x/d/1") != "one" || read("folders/x/d/1") != "one" {
-		t.Fatal("the copy or its source is missing")
 	}
 }

@@ -23,9 +23,7 @@ import app.avoska.engine.BridgeProcess
 import app.avoska.engine.Catalogue
 import app.avoska.engine.Decision
 import app.avoska.engine.DemoSyncEngine
-import app.avoska.engine.FOLDERS_DIR
 import app.avoska.engine.GoCrashLog
-import app.avoska.engine.LIBRARY_DIR
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.NetworkLevel
 import app.avoska.engine.LocalFound
@@ -34,7 +32,6 @@ import app.avoska.engine.level
 import app.avoska.engine.SyncKind
 import app.avoska.engine.TransferClass
 import app.avoska.engine.PeerLinks
-import app.avoska.engine.PhoneChanges
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.StatusCache
@@ -379,18 +376,15 @@ class AppContainer(context: Context, demo: Boolean) {
         val files = context.filesDir
         GoCrashLog.install(files)
         val home = File(files, "syncthing")
-        val changes = PhoneChanges(File(files, "changes.json"), File(files, "outbox"))
-        val catalogue = File(files, "catalogue.json")
-        bringMovedFilesBack(BridgeProcess, home, changes.changes.value, catalogue)
+        bringMovedFilesBack(BridgeProcess, home)
         return RestSyncEngine(
             scope = appScope,
             process = BridgeProcess,
             home = home,
-            changes = changes,
-            dataRoot = File(files, FOLDERS_DIR),
+            dataRoot = File(files, "folders"),
             selection = checkNotNull(selection),
             cache = StatusCache(File(files, "status.json")),
-            catalogue = Catalogue(catalogue, File(files, LIBRARY_DIR), onReadError = {
+            catalogue = Catalogue(File(files, "catalogue.json"), File(files, "library"), onReadError = {
                 android.util.Log.w("AvoskaEngine", "Could not read the file catalogue", it)
             }),
             decisions = decisions,

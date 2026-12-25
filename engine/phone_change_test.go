@@ -1285,7 +1285,7 @@ func assertMovedBack(t *testing.T, g *group, files map[string][]byte, names ...s
 			t.Fatalf("%s is in both places or in none", name)
 		}
 	}
-	if err := bridge.RestoreMoved(g.phone.home, "[]"); err != nil {
+	if err := bridge.RestoreMoved(g.phone.home); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range names {
@@ -1317,12 +1317,16 @@ func exists(t *testing.T, path string) bool {
 }
 
 // A journal that cannot be read fails the start, so Syncthing never runs
-// the folder in an unknown state.
+// the folder in an unknown state, and moves no file.
 func TestPhoneChangeUnreadableJournal(t *testing.T) {
-	g := newGroup(t, 1, map[string][]byte{"a.bin": randomData(1, 1000)})
+	data := randomData(1, 1000)
+	g := newGroup(t, 1, map[string][]byte{"a.bin": data})
 	g.phone.stop()
+	writeWithTime(t, g.phone.path("a.bin"), data, time.Now())
 	for _, journal := range []string{
 		"{",
+		`{"version":3,"folder":"` + folderID + `"}`,
+		`{"version":2,"folder":"` + folderID + `","dir":"folder","moved":[{"path":"a.bin","source":"../a.bin"}]}`,
 		`{"version":1,"id":"x","folder":"` + folderID + `","kind":"delete","from":"x\n!","paths":["x\n!"],"dirs":[]}`,
 	} {
 		writeAtomic(t, g.journalPath(), []byte(journal))
@@ -1330,6 +1334,15 @@ func TestPhoneChangeUnreadableJournal(t *testing.T) {
 			_ = bridge.Stop()
 			t.Fatalf("started with the journal %q", journal)
 		}
+		if err := bridge.RestoreMoved(g.phone.home); err == nil {
+			t.Fatalf("no error for the journal %q", journal)
+		}
+		if !exists(t, g.phone.path("a.bin")) || exists(t, g.libPath("a.bin")) {
+			t.Fatalf("a file moved with the journal %q", journal)
+		}
+	}
+	if err := os.Remove(g.phone.path("a.bin")); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Remove(g.journalPath()); err != nil {
 		t.Fatal(err)
@@ -1473,7 +1486,7 @@ func TestPhoneChangeComputerReplacesTwiceInTheWindow(t *testing.T) {
 			}
 			if killed {
 				g.phone.kill()
-				if err := bridge.RestoreMoved(g.phone.home, "[]"); err != nil {
+				if err := bridge.RestoreMoved(g.phone.home); err != nil {
 					t.Fatal(err)
 				}
 				if exists(t, g.libPath("s/d.bin")) {
@@ -2275,7 +2288,7 @@ func TestPhoneChangeJournalOfRelease080(t *testing.T) {
 		g.phone.stop()
 		copyWithTime(t, g.libPath("d/a.bin"), g.phone.path("d/a.bin"))
 		writeAtomic(t, g.journalPath(), []byte(`{"version":1,"id":"x","folder":"`+folderID+`",`+journal+`,"dirs":["d"]}`))
-		if err := bridge.RestoreMoved(g.phone.home, "[]"); err != nil {
+		if err := bridge.RestoreMoved(g.phone.home); err != nil {
 			t.Fatal(err)
 		}
 		g.phone.startBridge()
@@ -2285,56 +2298,6 @@ func TestPhoneChangeJournalOfRelease080(t *testing.T) {
 		assertRestored(t, g)
 	}
 	assertPeers(t, g, before, nil, nil)
-}
-
-// With a journal nobody can read, the app's queue says where the file of a
-// delete is: it comes back at the next process start. Syncthing still does not
-// run the folder in an unknown state.
-func TestPhoneChangeUnreadableJournalWithAMovedFile(t *testing.T) {
-	data := randomData(1, 1000)
-	g := newGroup(t, 1, map[string][]byte{"d/a.bin": data})
-	// The app's record of the file is the index entry that it was downloaded with.
-	var info bridgeFileInfo
-	if err := json.Unmarshal([]byte(must(bridge.FileInfo(folderID, "d/a.bin"))), &info); err != nil {
-		t.Fatal(err)
-	}
-	g.phone.stop()
-	queued := fmt.Sprintf(`[{"dir":"folder","moved":[{"path":"d/a.bin","source":"library/d/a.bin","size":%d,"time":%d,"blocksHash":%q}]}]`,
-		info.Size, info.ModTime.UnixNano(), info.BlocksHash)
-	unknown := `[{"dir":"folder","moved":[{"path":"d/a.bin","source":"library/d/a.bin"}]}]`
-	for _, journal := range []string{"{", `{"version":3,"folder":"x"}`} {
-		writeWithTime(t, g.phone.path("d/a.bin"), data, time.Now())
-		writeAtomic(t, g.journalPath(), []byte(journal))
-		if err := bridge.Start(g.phone.home, g.phone.bridgeNetwork(), ""); err == nil {
-			_ = bridge.Stop()
-			t.Fatalf("started with the journal %q", journal)
-		}
-		if !exists(t, g.phone.path("d/a.bin")) {
-			t.Fatal("the start touched the file")
-		}
-		if err := bridge.RestoreMoved(g.phone.home, unknown); err == nil || exists(t, g.libPath("d/a.bin")) {
-			t.Fatalf("a file of unknown content went back: %v", err)
-		}
-		if err := bridge.RestoreMoved(g.phone.home, queued); err == nil {
-			t.Fatalf("no error for the journal %q", journal)
-		}
-		assertInLibrary(t, g, "d/a.bin", data)
-		if err := os.Remove(g.libPath("d/a.bin")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Nothing outside the app's directory, and nothing over a file of the library.
-	writeWithTime(t, g.libPath("d/a.bin"), data, time.Now())
-	writeWithTime(t, g.phone.path("d/a.bin"), []byte("copy"), time.Now())
-	outside := strings.Replace(queued, "library/d/a.bin", "../a.bin", 1)
-	for _, q := range []string{queued, outside} {
-		if err := bridge.RestoreMoved(g.phone.home, q); err == nil {
-			t.Fatal("no error for an unreadable journal")
-		}
-		if got := must(os.ReadFile(g.libPath("d/a.bin"))); !bytes.Equal(got, data) || !exists(t, g.phone.path("d/a.bin")) {
-			t.Fatalf("moved with the queue %s", q)
-		}
-	}
 }
 
 // A large folder takes several index messages. The phone is killed right

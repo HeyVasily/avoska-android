@@ -62,7 +62,7 @@ class MovedFilesStorageTest {
         // The directory it left can be gone by then.
         assertTrue(inLibrary.parentFile!!.delete())
         waitUntil("Syncthing is stopped", 60_000) { !Bridge.running() }
-        BridgeProcess.restoreMoved(home, "[]")
+        BridgeProcess.restoreMoved(home)
 
         assertFalse(inFolder.exists())
         assertEquals("the file was moved, not copied", inode, Os.stat(inLibrary.path).st_ino)

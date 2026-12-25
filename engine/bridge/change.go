@@ -198,10 +198,11 @@ type movedFile struct {
 	// Source is the library file, relative to the app-private directory.
 	Source string `json:"source"`
 	// Size, Time and BlocksHash are the file's size, its modification time in Unix
-	// nanoseconds, which the trash can changes, and its hash as the index has it.
+	// nanoseconds, which the trash can changes, and its hash, see blocksHashOf,
+	// in the usual block size.
 	Size       int64  `json:"size"`
 	Time       int64  `json:"time"`
-	BlocksHash string `json:"blocksHash"` // empty when not known
+	BlocksHash string `json:"blocksHash"`
 }
 
 type changeResult struct {
@@ -290,8 +291,6 @@ var (
 	holdStage string
 	// freeSpaceForTest replaces the free space a change finds, unless negative.
 	freeSpaceForTest atomic.Int64
-	// renameFile moves a library file into the folder; tests replace it.
-	renameFile = (*os.Root).Rename
 )
 
 func init() { freeSpaceForTest.Store(-1) }
@@ -438,17 +437,23 @@ func StartChange(folder, changeJSON string) (id string, err error) {
 	return job.id, nil
 }
 
-// planMoves lists the files a delete moves into the folder: all of them, as
-// long as the folder is in the app-private directory too, as the app's are.
+// planMoves lists the files a delete moves into the folder, which is in the
+// app-private directory like the library.
 func (j *changeJob) planMoves() error {
 	private, err := canonicalPath(filepath.Dir(j.home))
 	if err != nil {
 		return err
 	}
 	j.private = private
-	dir, err := filepath.Rel(private, j.dir)
-	if j.req.Kind != "delete" || err != nil || !filepath.IsLocal(dir) {
+	if j.req.Kind != "delete" {
 		return nil
+	}
+	dir, err := filepath.Rel(private, j.dir)
+	if err != nil {
+		return err
+	}
+	if !filepath.IsLocal(dir) {
+		return errors.New("the folder is outside the app's directory")
 	}
 	j.moved.Dir = filepath.ToSlash(dir)
 	for _, it := range j.items {
@@ -1135,8 +1140,7 @@ func (j *changeJob) adopt(ctx context.Context, r *running, root *os.Root, files,
 	return j.foreignEntries(r)
 }
 
-// moveIn renames the library file of a delete to its path in the folder, or
-// copies it when the two are on different file systems.
+// moveIn renames the library file of a delete to its path in the folder.
 func (j *changeJob) moveIn(ctx context.Context, root *os.Root, it *changeItem) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1153,15 +1157,7 @@ func (j *changeJob) moveIn(ctx context.Context, root *os.Root, it *changeItem) e
 	if err := root.MkdirAll(filepath.Dir(filepath.FromSlash(it.from)), 0o700); err != nil {
 		return err
 	}
-	to := filepath.Join(filepath.FromSlash(j.moved.Dir), filepath.FromSlash(it.from))
-	err = renameFile(private, source, to)
-	if !errors.Is(err, unix.EXDEV) {
-		return err
-	}
-	if err := j.checkSpace(it.size); err != nil {
-		return err
-	}
-	return copyFile(ctx, it.source, root, it.from, it.modTime)
+	return private.Rename(source, filepath.Join(filepath.FromSlash(j.moved.Dir), filepath.FromSlash(it.from)))
 }
 
 // foreignEntries refuses a directory change when the index holds a live
@@ -1814,7 +1810,7 @@ func (f movedFile) find(root *os.Root, dir string) (string, error) {
 
 // isAt reports whether at is the phone's file. The size and the time prove it,
 // as for Syncthing; with another time, which the trash can sets, the content
-// decides. Without a record of that it is an error, and the file stays.
+// decides.
 func (f movedFile) isAt(root *os.Root, at string) (bool, error) {
 	info, err := root.Lstat(at)
 	if isMissing(err) || err == nil && !info.Mode().IsRegular() {
@@ -1823,39 +1819,19 @@ func (f movedFile) isAt(root *os.Root, at string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if info.Size() == f.Size && info.ModTime().UnixNano() == f.Time {
-		return true, nil
-	}
-	if f.BlocksHash == "" {
-		return false, errors.New("the content of a moved file is not known")
-	}
 	if info.Size() != f.Size {
 		return false, nil
+	}
+	if info.ModTime().UnixNano() == f.Time {
+		return true, nil
 	}
 	file, err := root.Open(at)
 	if err != nil {
 		return false, err
 	}
 	defer file.Close()
-	// The app's own record has the hash of the index, which can keep half or twice
-	// the usual block size, see hasContentOf. The journal has the usual one.
-	usual := protocol.BlockSize(f.Size)
-	for _, blockSize := range []int{usual, usual / 2, usual * 2} {
-		if !slices.Contains(protocol.BlockSizes, blockSize) {
-			continue
-		}
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return false, err
-		}
-		hash, err := blocksHashOf(context.Background(), file, blockSize, f.Size)
-		if err != nil {
-			return false, err
-		}
-		if hex.EncodeToString(hash) == f.BlocksHash {
-			return true, nil
-		}
-	}
-	return false, nil
+	hash, err := blocksHashOf(context.Background(), file, protocol.BlockSize(f.Size), f.Size)
+	return err == nil && hex.EncodeToString(hash) == f.BlocksHash, err
 }
 
 // isMissing reports whether err says that a file is not there, also because a
@@ -1945,12 +1921,9 @@ func syncDir(dir string) error {
 // RestoreMoved moves the files that a delete cut short left in the folder back
 // to the library, so that the app finds them there before it reads its list of
 // files. It needs no configuration and leaves the journal to the next Start.
-// home is the engine home. queuedJSON is what the app's own queue says about
-// its deletes, [{"dir","moved":[{"path","source","size","time","blocksHash"}]}]
-// with dir and source relative to the directory of home and the rest as in the
-// journal, left out for a file it has no record of; it stands in for a journal
-// that cannot be read, which is still an error. Fails while Syncthing runs.
-func RestoreMoved(home, queuedJSON string) (err error) {
+// home is the engine home. Fails with a journal that cannot be read, and while
+// Syncthing runs.
+func RestoreMoved(home string) (err error) {
 	defer recoverTo(&err)
 	mu.Lock()
 	defer mu.Unlock()
@@ -1958,40 +1931,10 @@ func RestoreMoved(home, queuedJSON string) (err error) {
 		return errors.New("Syncthing is running")
 	}
 	journal, err := readJournal(home)
-	if err == nil && journal == nil {
-		return nil
+	if err != nil || journal == nil {
+		return err
 	}
-	if err == nil {
-		return restoreMoved(filepath.Dir(home), journal.movedFiles)
-	}
-	var queued []movedFiles
-	if jerr := json.Unmarshal([]byte(queuedJSON), &queued); jerr != nil {
-		return errors.Join(err, jerr)
-	}
-	for _, m := range queued {
-		if merr := m.valid(); merr != nil {
-			err = errors.Join(err, merr)
-		} else {
-			err = errors.Join(err, restoreMoved(filepath.Dir(home), m))
-		}
-	}
-	return err
-}
-
-// valid checks that every path stays in the app-private directory.
-func (m movedFiles) valid() error {
-	if len(m.Moved) == 0 {
-		return nil
-	}
-	if !fs.ValidPath(m.Dir) || m.Dir == "." {
-		return fmt.Errorf("change journal: invalid directory %q", m.Dir)
-	}
-	for _, f := range m.Moved {
-		if !fs.ValidPath(f.Path) || f.Path == "." || !fs.ValidPath(f.Source) || f.Source == "." {
-			return fmt.Errorf("change journal: invalid move of %q to %q", f.Source, f.Path)
-		}
-	}
-	return nil
+	return restoreMoved(filepath.Dir(home), journal.movedFiles)
 }
 
 // readJournal returns the journal of a change cut short, or nil without one.
@@ -2015,10 +1958,15 @@ func readJournal(home string) (*changeJournal, error) {
 			return nil, fmt.Errorf("change journal: invalid path %q", p)
 		}
 	}
-	if journal.Version == 1 {
-		journal.movedFiles = movedFiles{}
+	if len(journal.Moved) > 0 && (!fs.ValidPath(journal.Dir) || journal.Dir == ".") {
+		return nil, fmt.Errorf("change journal: invalid directory %q", journal.Dir)
 	}
-	return &journal, journal.valid()
+	for _, f := range journal.Moved {
+		if !fs.ValidPath(f.Path) || f.Path == "." || !fs.ValidPath(f.Source) || f.Source == "." {
+			return nil, fmt.Errorf("change journal: invalid move of %q to %q", f.Source, f.Path)
+		}
+	}
+	return &journal, nil
 }
 
 // recoverChange runs at start, before Syncthing runs any folder. With a
