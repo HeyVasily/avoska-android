@@ -121,7 +121,7 @@ Run `bash dev/screenshots.sh` (or `bash dev/screenshots.sh <scene>...` for some 
 - Build the demo with AGP from the [version catalog](../../../gradle/libs.versions.toml), Gradle 9.9.2, Kotlin 2.4.21, Compose BOM 2026.11.01 (Material 3 1.5.0), compileSdk 37.2 and targetSdk 36.
 - Emulator: `android-broker` phone profile, API 36 `google_apis` x86_64 image (build `BE2A.250530.026.F3`), 1080 x 1920 at 420 dpi, software GLES.
 - Status bar in SystemUI demo mode: clock 12:00, full battery and Wi-Fi.
-- A scene is a fixed demo state opened by a debug-only intent extra, after a force stop so the demo data starts fresh: `adb shell am start -n app.avoska/.MainActivity --es scene files-syncing`. Scene names are the file names without the theme suffix. Scenes named `store-*` show other demo data and are taken for the Google Play listing by `docs/store/capture.sh` ([docs/store](../../store/README.md)). They live in `app/src/debug/java/app/avoska/DebugHooks.kt`; release builds contain a no-op instead.
+- A scene is a fixed demo state opened by a debug-only intent extra, after a force stop so the demo data starts fresh: `adb shell am start -n app.avoska/.MainActivity --es scene files-syncing`. Scene names are the file names without the theme suffix. Scenes named `store-*` show other demo data and are taken for the Google Play listing and the landing page by `docs/store/capture.sh` ([docs/store](../../store/README.md)). They live in `app/src/debug/java/app/avoska/DebugHooks.kt`; release builds contain a no-op instead.
 - The `player` scene opens the built-in player over Files on the debug app's two-minute test clip (`app/src/debug/assets/clip.mp4`, also used by `PlaybackTest`), paused at its start.
 
 ## Differences from the mockups

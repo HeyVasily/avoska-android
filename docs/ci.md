@@ -5,7 +5,7 @@ The repository is public. `.github/workflows/ci.yml` runs on every pull request 
 | Check | Script | What it catches |
 |---|---|---|
 | Secrets | `dev/check-secrets.sh` | gitleaks over the history of the checked-out commit and the uncommitted working tree; other fetched branches are left to their own checks |
-| Repository rules | `dev/check-repo.sh` | signing keys, `local.properties` and similar files, APK/AAB files, files over 1 MiB (except `gradle/verification-metadata.xml`), Cyrillic text, development machine paths, missing dependency protections (below) |
+| Repository rules | `dev/check-repo.sh` | signing keys, `local.properties` and similar files, APK/AAB files, files over 1 MiB (except `gradle/verification-metadata.xml`), Cyrillic text, development machine paths, missing dependency protections (below), links and images of the [landing page](#landing-page) that do not resolve (`dev/check-site.py`; links to other sites are not fetched) |
 | Workflows | `dev/lint-workflows.sh` | actionlint, zizmor and ShellCheck; secrets outside an environment or in a pull request workflow (below) |
 | Android | `dev/check-android.sh` | Android Lint, unit tests, a debug build, the release App Bundle, the instrumented test APK (compiled only), then `dev/check-16kb.sh`, `dev/check-debug-probe.sh` (the end-to-end state probe and the engine commands are in the debug build only), the [Baseline Profile](#baseline-profile) and `dev/check-licenses.py` |
 | Engine | `dev/test-engine.sh` | Go tests of the Syncthing bridge and of the engine against real Syncthing peers on the host ([engine/README.md](../engine/README.md)), about 15 minutes in CI; not part of `dev/check.sh` |
@@ -217,6 +217,10 @@ The workflow is optional for merging. A red run is a defect to fix at its root c
 - **Nightly reports:** the reporter of [Resilience](#resilience) opens one issue per failure signature, with the replay command. A run can report several findings.
 
 A red run is a defect to fix at its root cause. A race inside Syncthing goes to `KNOWN_RACES` in `dev/explore/findings.py` only after a look at what it can do.
+
+## Landing page
+
+`.github/workflows/pages.yml` publishes `site/` to GitHub Pages at <https://heyvasily.com/avoska-android/>, on a push to `master` that changes `site/` and by hand. The repository's Pages source is "GitHub Actions". The page has no build step; its pictures come from `docs/store/capture.sh` and `docs/store/render.py` ([docs/store](store/README.md)).
 
 ## Secrets and release signing
 
