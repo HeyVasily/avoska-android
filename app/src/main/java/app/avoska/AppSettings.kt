@@ -44,8 +44,16 @@ internal object LegacySyncNetwork {
     fun backgroundOff(name: String?): Boolean = name == "OFF"
 }
 
-/** The order of Files rows in every folder: name A to Z, size largest first, date newest first. */
-enum class SortOrder { NAME, SIZE, DATE }
+/** What Files rows are sorted by, and its usual direction: name A to Z, size largest first, date newest first. */
+enum class SortOrder(val usuallyAscending: Boolean) { NAME(true), SIZE(false), DATE(false) }
+
+/** The order of Files rows in every folder; [reversed] turns the usual direction around. */
+data class Sort(val order: SortOrder = SortOrder.NAME, val reversed: Boolean = false) {
+    val ascending: Boolean get() = order.usuallyAscending != reversed
+
+    /** The sort after a tap on [tapped] in the menu: the chosen order turns around, another starts with its usual direction. */
+    fun select(tapped: SortOrder) = Sort(tapped, reversed = tapped == order && !reversed)
+}
 
 data class Preferences(
     /** Where changes and large files may transfer; [SyncLevels.large] is never wider than [SyncLevels.changes]. */
@@ -61,7 +69,7 @@ data class Preferences(
      */
     val networkUnreadable: Boolean = false,
     val introducerOfferAnswered: Boolean = false,
-    val sortOrder: SortOrder = SortOrder.NAME,
+    val sort: Sort = Sort(),
     /** Whether a video keeps playing when the screen turns off. */
     val playWithScreenOff: Boolean = true,
     /** The user's last Stop or Pause while it holds, also after the process ended. */
@@ -108,7 +116,7 @@ class AppSettings(private val file: File? = null) {
         update { it.copy(networkServers = servers, networkUnreadable = false) }
     fun markNotificationPermissionAsked() = update { it.copy(notificationPermissionAsked = true) }
 
-    fun setSortOrder(order: SortOrder) = update { it.copy(sortOrder = order) }
+    fun setSort(sort: Sort) = update { it.copy(sort = sort) }
 
     fun setPlayWithScreenOff(enabled: Boolean) = update { it.copy(playWithScreenOff = enabled) }
     /** Unlike the other settings, the hold counts only once it is on disk: false leaves the old one. */
@@ -159,7 +167,8 @@ class AppSettings(private val file: File? = null) {
                     setProperty(KEY_OFFLINE, p.offlineMode.toString())
                     setProperty(KEY_NOTIFICATION, p.notificationPermissionAsked.toString())
                     setProperty(KEY_INTRODUCER_OFFER, p.introducerOfferAnswered.toString())
-                    setProperty(KEY_SORT, p.sortOrder.name)
+                    setProperty(KEY_SORT, p.sort.order.name)
+                    setProperty(KEY_SORT_REVERSED, p.sort.reversed.toString())
                     setProperty(KEY_PLAY_SCREEN_OFF, p.playWithScreenOff.toString())
                     setProperty(KEY_BACKUP, p.backupToGoogle.toString())
                     setProperty(KEY_RESTORE_NOTICE, p.restoreNotice.toString())
@@ -197,6 +206,7 @@ class AppSettings(private val file: File? = null) {
         const val KEY_INTRODUCER_OFFER = "introducerOfferAnswered"
         const val KEY_NOTIFICATION = "notificationPermissionAsked"
         const val KEY_SORT = "sortOrder"
+        const val KEY_SORT_REVERSED = "sortReversed"
         const val KEY_PLAY_SCREEN_OFF = "playWithScreenOff"
         const val KEY_BACKUP = "backupToGoogle"
         const val KEY_RESTORE_NOTICE = "restoreNotice"
@@ -271,8 +281,10 @@ class AppSettings(private val file: File? = null) {
                 notificationPermissionAsked = props.getProperty(KEY_NOTIFICATION)?.toBooleanStrictOrNull() ?: false,
                 networkUnreadable = knownMode == null,
                 introducerOfferAnswered = props.getProperty(KEY_INTRODUCER_OFFER).toBoolean(),
-                sortOrder = props.getProperty(KEY_SORT)
-                    ?.let { name -> SortOrder.entries.firstOrNull { it.name == name } } ?: defaults.sortOrder,
+                sort = Sort(
+                    props.getProperty(KEY_SORT)?.let { name -> SortOrder.entries.firstOrNull { it.name == name } } ?: defaults.sort.order,
+                    reversed = props.getProperty(KEY_SORT_REVERSED).toBoolean(),
+                ),
                 playWithScreenOff = props.getProperty(KEY_PLAY_SCREEN_OFF)?.toBooleanStrictOrNull() ?: defaults.playWithScreenOff,
                 backupToGoogle = props.getProperty(KEY_BACKUP)?.toBooleanStrictOrNull() ?: defaults.backupToGoogle,
                 restoreNotice = props.getProperty(KEY_RESTORE_NOTICE).toBoolean(),

@@ -2,7 +2,7 @@ package app.avoska.backup
 
 import app.avoska.LegacySyncNetwork
 import app.avoska.Preferences
-import app.avoska.SortOrder
+import app.avoska.Sort
 import app.avoska.engine.DeviceIds
 import app.avoska.engine.Device
 import app.avoska.engine.NetworkLevel
@@ -28,7 +28,7 @@ data class BackupSettings(
     val backgroundSync: Boolean,
     val offlineMode: Boolean,
     val networkServers: NetworkServers,
-    val sortOrder: SortOrder,
+    val sort: Sort,
     val playWithScreenOff: Boolean,
     val backupToGoogle: Boolean,
 ) {
@@ -39,14 +39,14 @@ data class BackupSettings(
         offlineMode = offlineMode,
         networkServers = networkServers,
         networkUnreadable = false,
-        sortOrder = sortOrder,
+        sort = sort,
         playWithScreenOff = playWithScreenOff,
         backupToGoogle = backupToGoogle,
     )
 
     companion object {
         fun of(p: Preferences) = BackupSettings(
-            p.levels, p.backgroundSync, p.offlineMode, p.networkServers, p.sortOrder, p.playWithScreenOff, p.backupToGoogle,
+            p.levels, p.backgroundSync, p.offlineMode, p.networkServers, p.sort, p.playWithScreenOff, p.backupToGoogle,
         )
     }
 }
@@ -80,7 +80,8 @@ data class BackupDocument(
             put("discoveryServers", strings(settings.networkServers.discovery))
             put("relayServers", strings(settings.networkServers.relays))
             put("stunServers", strings(settings.networkServers.stun))
-            put("sortOrder", settings.sortOrder.name)
+            put("sortOrder", settings.sort.order.name)
+            if (settings.sort.reversed) put("sortReversed", true)
             put("playWithScreenOff", settings.playWithScreenOff)
             put("backupToGoogle", settings.backupToGoogle)
         })
@@ -177,7 +178,8 @@ data class BackupDocument(
                 backgroundSync = s.flag("backgroundSync") && !LegacySyncNetwork.backgroundOff(legacy),
                 offlineMode = s.flag("offlineMode"),
                 networkServers = servers,
-                sortOrder = enumOf(s.text("sortOrder")),
+                // Files of earlier versions have no direction.
+                sort = Sort(enumOf(s.text("sortOrder")), reversed = "sortReversed" in s && s.flag("sortReversed")),
                 playWithScreenOff = s.flag("playWithScreenOff"),
                 backupToGoogle = s.flag("backupToGoogle"),
             )

@@ -53,4 +53,6 @@ done < <(git grep -nIP --untracked '\p{Cyrillic}' -- . || true)
 while IFS= read -r hit; do
   fail "${hit%%:*}" "development machine path: ${hit#*:}"
 done < <(git grep -nIE --untracked "/srv/(workspaces)|/home/(dev)/" -- . || true)
+# The landing page's links and images to own files.
+python3 dev/check-site.py || status=1
 exit "$status"
