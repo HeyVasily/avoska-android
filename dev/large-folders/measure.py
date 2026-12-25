@@ -354,6 +354,57 @@ class Measurement:
         self.log(f"kill: {self.result['phases']['kill']}")
         self.save()
 
+    def maintenance(self):
+        """Temporary: the weekly maintenance falls due, with a tenth of the files changed, and more change during it."""
+        run, peer, args = self.run, self.run.peer, self.args
+        quoted = urllib.parse.quote(FOLDER)
+        main = f"/data/data/{PKG}/files/syncthing/index-v2/main.db"
+
+        def last():
+            return (shell(f"sqlite3 {main} \"SELECT hex(value) FROM kv WHERE key = 'dbsvc/lastMaint'\" 2>&1") or "").strip()
+
+        def published():
+            return (device.probe_snapshot(device.PROBE_STATE) or {}).get("downloads", {}).get("published")
+
+        def change(picked, mark):
+            for path, size in picked:
+                with open(os.path.join(peer.folder, path), "wb") as f:
+                    f.write(f"{mark} {path}\n".encode())
+                    f.truncate(size)
+            assert peer.rest("POST", f"/rest/db/scan?folder={quoted}", timeout=3600) is not None
+        self.stop_app()
+        device.adb("root")
+        time.sleep(5)
+        device.adb("wait-for-device")
+        every = names(args.files, args.download)
+        change(every[:20] + every[args.download::10], "first")
+        self.log(f"maintenance: clock {shell('settings put global auto_time 0; date @$(($(date +%s) + 691200)); sync; echo 3 > /proc/sys/vm/drop_caches; whoami')}")
+        self.open()
+        start, base, before, changed, found = time.monotonic(), published(), last(), False, []
+        self.log(f"maintenance: last {before}, published {base}")
+        seen = device.pid()
+        while time.monotonic() - start < 420:
+            now = time.monotonic() - start
+            if not changed and now > 63:
+                changed = True
+                change(every[20:40], "second")
+                self.log(f"maintenance: second change after {time.monotonic() - start:.1f} s")
+                with open(os.path.join(args.out, "during.png"), "wb") as f:
+                    f.write(device.adb("exec-out", "screencap", "-p", binary=True)[1])
+            wal = shell(f"stat -c %s /data/data/{PKG}/files/syncthing/index-v2/folder*-wal")
+            phone, _ = device.phone_json(f"/rest/db/status?folder={quoted}")
+            found.append([round(now, 1), last()[-24:], published(), (phone or {}).get("remoteSequence", {}).get(peer.device_id),
+                          (phone or {}).get("state"), (wal or "").strip(), device.pid()])
+            self.log(f"maintenance: {found[-1]}")
+            time.sleep(1)
+        with open(os.path.join(args.out, "after.png"), "wb") as f:
+            f.write(device.adb("exec-out", "screencap", "-p", binary=True)[1])
+        snapshot = self.snapshot()
+        self.log(f"maintenance: same process {device.pid() == seen}, peer sequence {(peer.status(FOLDER) or {}).get('sequence')}, "
+                 f"ran {last() != before}, published {published()}, stalls {snapshot and snapshot['stalls']}")
+        self.result["phases"]["maintenance"] = found
+        self.save()
+
     def play(self):
         run, args = self.run, self.args
         self.roots = len({path.split("/")[0] for path, _ in names(args.files, args.download)})
@@ -382,6 +433,7 @@ class Measurement:
         self.toggles()
         self.download()
         self.leaves()
+        self.maintenance()
         self.starts("start_catalogue", args.files)
         self.kill()
 
