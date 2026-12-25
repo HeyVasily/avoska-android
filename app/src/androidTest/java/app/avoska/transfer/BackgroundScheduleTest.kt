@@ -143,6 +143,33 @@ class BackgroundScheduleTest {
         assertEquals(internet.id, waiting(UPDATES_CHARGE).single().id)
     }
 
+    /** The deletion that frees the storage must not wait for it. */
+    @Test
+    fun aRunWithADeletionToSendDoesNotWaitForStorage() {
+        var deletion = false
+        val host = AndroidTransferHost(context, updateNetwork = { setting }, deletionWaits = { deletion })
+        host.enqueueUpdate()
+        val before = waiting(UPDATES).single()
+        assertTrue(before.constraints.requiresStorageNotLow())
+        host.allowLowStorage()
+        assertEquals(before.id, waiting(UPDATES).single().id)
+
+        deletion = true
+        host.allowLowStorage()
+        val run = waiting(UPDATES).single()
+        assertFalse(run.constraints.requiresStorageNotLow())
+        assertEquals(before.constraints.requiredNetworkRequest, run.constraints.requiredNetworkRequest)
+        // Asked again, it stays.
+        host.allowLowStorage()
+        host.enqueueUpdate()
+        assertEquals(run.id, waiting(UPDATES).single().id)
+
+        // Once the deletion is sent, the next run waits for storage as before.
+        deletion = false
+        assertTrue(host.resumeUpdate())
+        assertTrue(waiting(UPDATES).single().constraints.requiresStorageNotLow())
+    }
+
     @Test
     fun aContinuationReplacesItsRunAndTurningBackgroundSyncOffCancelsBothButNotTheAppsOwn() {
         // Every check due later: a tick due now has no constraints and would run at once, making the

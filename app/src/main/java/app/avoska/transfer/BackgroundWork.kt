@@ -255,8 +255,16 @@ internal fun updateBudget(tier: UpdateTier, chargeTimedOut: Boolean): Long = whe
     else -> UPDATE_BUDGET_MILLIS
 }
 
+/** Tags a run that also starts on low storage: a deletion waits, which frees space. */
+internal const val LOW_STORAGE = "low-storage"
+
 /** A run's constraints: [network] null needs none. */
-internal fun updateConstraints(network: NetworkLevel?, charging: Boolean, batteryNotLow: Boolean = true): Constraints =
+internal fun updateConstraints(
+    network: NetworkLevel?,
+    charging: Boolean,
+    batteryNotLow: Boolean = true,
+    storageNotLow: Boolean = true,
+): Constraints =
     Constraints.Builder()
         .apply {
             if (network == null) setRequiredNetworkType(NetworkType.NOT_REQUIRED)
@@ -267,7 +275,7 @@ internal fun updateConstraints(network: NetworkLevel?, charging: Boolean, batter
         }
         .setRequiresCharging(charging)
         .setRequiresBatteryNotLow(batteryNotLow)
-        .setRequiresStorageNotLow(true)
+        .setRequiresStorageNotLow(storageNotLow)
         .build()
 
 /**

@@ -160,12 +160,14 @@ class AppContainer(context: Context, demo: Boolean) {
         return level == NetworkLevel.EVERYWHERE || current.level() <= level
     }
 
+    private fun deletionWaits(): Boolean = real?.deletionWaitsNow() == true
+
     /** The network an automatic run requires now. */
     internal fun updateNetwork(): NetworkLevel = updateConstraint(settings.preferences.value.levels)
     /** When the background checks last ran, and whether a charging run hit Android's time limit. */
     internal val background = if (demo) null else BackgroundState(context)
     private val host = if (demo) null else AndroidTransferHost(
-        context, ::updateNetwork,
+        context, ::updateNetwork, ::deletionWaits,
     ) {
         context.mainExecutor.execute { requestNotificationPermission() }
     }
@@ -242,6 +244,9 @@ class AppContainer(context: Context, demo: Boolean) {
         // Installed automatic runs follow the Changes level.
         if (host != null) appScope.launch(Dispatchers.IO) {
             settings.preferences.map { updateConstraint(it.levels) }.distinctUntilChanged().collect { host.refreshUpdateNetwork() }
+        }
+        if (host != null && real != null) appScope.launch(Dispatchers.IO) {
+            real.deletionWaits.collect { if (it) host.allowLowStorage() }
         }
         // A one-time permission ends with its Sync, on another network and with a change of the levels.
         if (network != null) appScope.launch(Dispatchers.Main.immediate) {

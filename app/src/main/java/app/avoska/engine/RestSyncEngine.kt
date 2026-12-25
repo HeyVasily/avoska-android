@@ -507,6 +507,13 @@ internal class RestSyncEngine(
         selection.rules.value.values.any { rules -> rules.values.any { it } } ||
             changes.changes.value.any { automatic(it) && changesAllowed(it.folderId) }
 
+    /** Whether an automatic run has a deletion to send. */
+    val deletionWaits: Flow<Boolean> = changes.changes.map(::deletionWaits).distinctUntilChanged()
+
+    fun deletionWaitsNow(): Boolean = deletionWaits(changes.changes.value)
+
+    private fun deletionWaits(queued: List<PhoneChange>) = queued.any { it.kind == PhoneChange.Kind.DELETE && automatic(it) }
+
     /** An automatic run sends [change]; one that failed too often waits for a Sync by the user. */
     private fun automatic(change: PhoneChange) =
         change.state == PhoneChange.State.QUEUED && change.failures < Transfers.MAX_CHANGE_FAILURES
