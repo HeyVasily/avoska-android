@@ -695,7 +695,9 @@ class PairingRecoveryTest {
             acceptNewFolder(api, FolderOffer(FOLDER, "Media", peer), File(dataRoot, folderDirName(FOLDER)), null)
         }
         val process = object : SyncthingProcess by BridgeProcess {
-            override fun globalTree(folderId: String) = listOf(RemoteEntry(name, false, MB, identity.modifiedMillis))
+            override fun readIndex(folderId: String, known: String?) =
+                RemoteIndex("one file", listOf(RemoteEntry(name, false, MB, identity.modifiedMillis))).takeUnless { it.revision == known }
+
             override fun globalFiles(folderId: String, names: List<String>) =
                 names.map { IndexedFile(it, IndexState.FILE, identity) }
 
@@ -888,10 +890,10 @@ class PairingRecoveryTest {
                 sessions.incrementAndGet()
                 return BridgeProcess.start(home, networkJson, deviceName)
             }
-            override fun globalTree(folderId: String): List<RemoteEntry> {
-                if (folderId == other) return listOf(RemoteEntry(file, false, 1_024, 0))
+            override fun readIndex(folderId: String, known: String?): RemoteIndex? {
+                if (folderId == other) return RemoteIndex("one file", listOf(RemoteEntry(file, false, 1_024, 0))).takeUnless { it.revision == known }
                 browses.incrementAndGet()
-                return emptyList()
+                return RemoteIndex("empty", emptyList()).takeUnless { it.revision == known }
             }
             override fun startDownload(folderId: String, names: List<String>, target: File): String {
                 check(folderId == other && names == listOf(file))
@@ -1360,10 +1362,10 @@ class PairingRecoveryTest {
             }
         }
         val process = object : SyncthingProcess by BridgeProcess {
-            override fun globalTree(folderId: String): List<RemoteEntry> {
+            override fun readIndex(folderId: String, known: String?): RemoteIndex? {
                 if (browseReads.incrementAndGet() == 1) throw IOException("test browse failure")
                 check(canBrowse.await(30, TimeUnit.SECONDS))
-                return BridgeProcess.globalTree(folderId)
+                return BridgeProcess.readIndex(folderId, known)
             }
         }
         withEngine(process = process, restApi = factory) { engine ->

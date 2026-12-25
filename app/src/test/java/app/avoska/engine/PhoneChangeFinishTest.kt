@@ -331,7 +331,7 @@ class PhoneChangeFinishTest {
         override fun stop() = Unit
         override fun isRunning() = running
         override fun failure() = ""
-        override fun globalTree(folderId: String): List<RemoteEntry> = emptyList()
+        override fun readIndex(folderId: String, known: String?) = remoteIndex(emptyList(), known)
         override fun globalFiles(folderId: String, names: List<String>): List<IndexedFile> = globals.filter { it.name in names }
         override fun startDownload(folderId: String, names: List<String>, target: File): String = throw IOException("not here")
         override fun downloadProgress(id: String): TransferProgress = throw IOException("not here")

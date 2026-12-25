@@ -20,11 +20,12 @@ cut short left beside the pair. `Stop` waits for downloads, a change and
 Syncthing to stop.
 `Running`, `Failure`, `APIAddress`, `APIKey` and `DeviceID` expose the
 instance status. Exported calls use strings for data, bools for lifecycle status,
-and errors. Calls that return data encode it as JSON or a single string.
+and errors. Calls that return data encode it as JSON or a single string, except the
+list of a folder.
 
 | Call | Result |
 |---|---|
-| `GlobalTree(folder, prefix, depth)` | JSON array of entries with `name`, `type`, `size` and `modTime`. Empty prefix means the folder root. Depth `0` returns immediate entries and `-1` returns all descendants. |
+| `ReadIndex(folder, known)` | An `IndexList`: the files and directories of a folder, read whole in one query, so its pages show one state of the index whatever Syncthing stores meanwhile. `Revision` names that state; with `known` equal to it the list is `Unchanged` and has no pages. `Next` returns the pages, compact rows in the order of their paths ([list.go](bridge/list.go)), then an empty one; their entries must add up to `Count`. Symlinks and entries under a name that is not a directory are left out. A directory the index lacks although it has files in it, which Syncthing never announces under a temporary name, is listed. The read does not hold the lock of the other calls. `Stop` ends it, and pages of a stopped instance fail. |
 | `FileInfo(folder, name)` | JSON object for a regular file with `size`, `modTime` (RFC 3339), `blocksHash` (hex) and `blockCount`. |
 | `GlobalFiles(folder, namesJSON)` | JSON array in requested name order. Each row has `name`, `state` (`file`, `deleted`, `absent` or `other`), `size`, `modTime`, `blocksHash` and `version`. Only a valid tombstone is reported as `deleted`. Lookups use the index currently available, one name at a time. |
 | `StagedBytes(targetDir)` | Decimal string with disk blocks allocated to the target’s staging files, including bitmaps. Missing staging is zero. Works while Syncthing is stopped. |

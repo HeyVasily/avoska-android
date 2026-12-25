@@ -192,32 +192,22 @@ func TestBridgeBrowseAndDownload(t *testing.T) {
 	p := newBridgeIndexPair(t, files)
 	assertOnlyIgnore(t, p.phone)
 
-	type treeEntry struct {
-		Name     string
-		Children []json.RawMessage
+	list := listFolder(t, folderID)
+	if want := len(files) + 3; len(list.entries) != want {
+		t.Fatalf("the list has %d entries, want %d", len(list.entries), want)
 	}
-	data, err := bridge.GlobalTree(folderID, "", 0)
-	tree := decodeBridge[[]treeEntry](t, data, err)
-	if len(tree) != 2 || tree[0].Name != "notes" || tree[1].Name != "video" ||
-		len(tree[0].Children)+len(tree[1].Children) != 0 {
-		t.Fatalf("root tree: %+v", tree)
+	for name, data := range files {
+		if e, ok := list.entries[name]; !ok || e.directory || e.size != int64(len(data)) {
+			t.Fatalf("listed %s: %+v", name, e)
+		}
 	}
-	data, err = bridge.GlobalTree(folderID, "video", 0)
-	tree = decodeBridge[[]treeEntry](t, data, err)
-	if len(tree) != 2 || tree[0].Name != "big.mkv" || tree[1].Name != "series" {
-		t.Fatalf("video tree: %+v", tree)
-	}
-	data, err = bridge.GlobalTree(folderID, "", -1)
-	tree = decodeBridge[[]treeEntry](t, data, err)
-	if len(tree) != 2 || len(tree[0].Children) != 128 || len(tree[1].Children) != 2 {
-		t.Fatalf("recursive tree: %+v", tree)
-	}
-	series := decodeBridge[treeEntry](t, string(tree[1].Children[1]), nil)
-	if series.Name != "series" || len(series.Children) != 1 {
-		t.Fatalf("nested tree: %+v", series)
+	for _, name := range []string{"notes", "video", "video/series"} {
+		if !list.entries[name].directory {
+			t.Fatalf("listed %s: %+v", name, list.entries[name])
+		}
 	}
 
-	data, err = bridge.FileInfo(folderID, "video/big.mkv")
+	data, err := bridge.FileInfo(folderID, "video/big.mkv")
 	info := decodeBridge[bridgeFileInfo](t, data, err)
 	if info.Size != 32<<20 || len(info.BlocksHash) != 64 || info.BlockCount < 8 {
 		t.Fatalf("file info: %+v", info)

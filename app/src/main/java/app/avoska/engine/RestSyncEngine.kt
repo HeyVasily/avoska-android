@@ -1538,7 +1538,7 @@ internal class RestSyncEngine(
         val indexReceived = id in live.value.indexedFolders
         // Shutdown can run after Android has restricted the app's network access.
         val inLibrary = catalogue.libraryNames(id)
-        val tree = process.globalTree(id).also { trace.folderTreeRead(it.size) }.filter { inLibrary(it.path) }
+        val tree = checkNotNull(process.readIndex(id, null)).entries.also { trace.folderTreeRead(it.size) }.filter { inLibrary(it.path) }
         val active = transfers.state.value.active.filter { it.folderId == id }.map { it.path }.toSet()
         val result = reconcileFolder(id, tree, active, catalogue, selection, cleanup, changes.guarded(id)) { names -> process.globalFiles(id, names) }
         trace.reconciled(id, result.moves.size, result.pending.size)
@@ -1555,6 +1555,11 @@ internal class RestSyncEngine(
     } catch (e: Exception) {
         Log.w(TAG, "folder ${folder.id}: $e")
         DiagnosticLog.error("folder index read", e)
+        null
+    } catch (e: OutOfMemoryError) {
+        // What the read held is free again: the app goes on with the list it shows.
+        Log.w(TAG, "folder ${folder.id}: $e")
+        DiagnosticLog.error("folder index read", IOException("out of memory"))
         null
     } finally {
         trace.folderReadEnded()

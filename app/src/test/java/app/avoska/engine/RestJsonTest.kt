@@ -184,32 +184,6 @@ class RestJsonTest {
     }
 
     @Test
-    fun browseTreeIsFlattenedWithSizesAndTimes() {
-        val tree = parseTree(
-            json(
-                """
-                [{"name":"Series","modTime":"2026-11-14T17:00:00Z","size":128,"type":"FILE_INFO_TYPE_DIRECTORY",
-                  "children":[{"name":"Episode 01.mkv","modTime":"2026-11-14T17:00:01.5Z","size":2000000,"type":"FILE_INFO_TYPE_FILE"},
-                    {"name":"Empty","modTime":"2026-11-14T17:00:00Z","size":0,"type":"FILE_INFO_TYPE_DIRECTORY"}]},
-                 {"name":"a [b] {c} #d !e.txt","modTime":"2026-11-14T17:00:02Z","size":1024,"type":"FILE_INFO_TYPE_FILE"},
-                 {"name":"link","modTime":"2026-11-14T17:00:02Z","size":0,"type":"FILE_INFO_TYPE_SYMLINK"}]
-                """,
-            ),
-        )
-        val t = Instant.parse("2026-11-14T17:00:00Z").toEpochMilli()
-        assertEquals(
-            listOf(
-                RemoteEntry("Series", isDirectory = true, sizeBytes = 0, modifiedMillis = t),
-                RemoteEntry("Series/Episode 01.mkv", isDirectory = false, sizeBytes = 2_000_000, modifiedMillis = t + 1_500),
-                RemoteEntry("Series/Empty", isDirectory = true, sizeBytes = 0, modifiedMillis = t),
-                RemoteEntry("a [b] {c} #d !e.txt", isDirectory = false, sizeBytes = 1024, modifiedMillis = t + 2_000),
-            ),
-            tree,
-        )
-        assertEquals(emptyList<RemoteEntry>(), parseTree(json("[]")))
-    }
-
-    @Test
     fun eventsGiveLastIdAndChangedFolders() {
         val batch = parseEvents(
             json(

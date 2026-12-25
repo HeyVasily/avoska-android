@@ -45,7 +45,11 @@ internal interface SyncthingProcess : Staging {
 
     fun failure(): String
 
-    fun globalTree(folderId: String): List<RemoteEntry>
+    /**
+     * The list of [folderId], or null when the index still is at the revision [known]. Throws
+     * unless the list is whole.
+     */
+    fun readIndex(folderId: String, known: String?): RemoteIndex?
     fun globalFiles(folderId: String, names: List<String>): List<IndexedFile>
     fun startDownload(folderId: String, names: List<String>, target: File): String
     fun downloadProgress(id: String): TransferProgress
@@ -130,8 +134,10 @@ internal object BridgeProcess : SyncthingProcess {
 
     override fun failure(): String = Bridge.failure()
 
-    override fun globalTree(folderId: String): List<RemoteEntry> =
-        parseTree(Json.parseToJsonElement(Bridge.globalTree(folderId, "", -1)))
+    override fun readIndex(folderId: String, known: String?): RemoteIndex? {
+        val list = Bridge.readIndex(folderId, known.orEmpty())
+        return if (list.unchanged()) null else RemoteIndex.read(list.revision(), list.count(), list::next)
+    }
 
     override fun globalFiles(folderId: String, names: List<String>): List<IndexedFile> =
         Json.parseToJsonElement(Bridge.globalFiles(folderId, namesJson(names))).jsonArray.map { row ->

@@ -685,9 +685,9 @@ class EngineRunTest {
         override fun isRunning() = running
         override fun failure() = ""
         override fun validateNetwork(networkJson: String): String? = null
-        override fun globalTree(folderId: String): List<RemoteEntry> {
+        override fun readIndex(folderId: String, known: String?): RemoteIndex? {
             if (!readable) throw IOException("index not readable")
-            return (listOf(A, B) - deleted).map { RemoteEntry(it, false, fileSize, 0) }
+            return remoteIndex((listOf(A, B) - deleted).map { RemoteEntry(it, false, fileSize, 0) }, known)
         }
 
         override fun globalFiles(folderId: String, names: List<String>) =

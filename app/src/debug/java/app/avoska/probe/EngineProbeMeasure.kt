@@ -9,14 +9,12 @@ import android.util.Log
 import android.view.Choreographer
 import androidx.lifecycle.viewModelScope
 import app.avoska.engine.Catalogue
-import app.avoska.engine.FileRef
-import app.avoska.engine.parseTree
+import app.avoska.engine.RemoteIndex
 import app.avoska.syncthing.bridge.Bridge
 import app.avoska.ui.files.FilesViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.addJsonObject
@@ -255,16 +253,14 @@ internal object EngineProbeMeasure {
             return result
         }
         try {
-            val text = step("bridge") { Bridge.globalTree(folder, "", -1) }
-            put("chars", text.length)
-            val json = step("parse") { Json.parseToJsonElement(text) }
-            val tree = step("flatten") { parseTree(json) }
-            val listed = step("names") { tree.filter { names.localPath(FileRef(folder, it.path)) != null } }
+            val list = step("bridge") { Bridge.readIndex(folder, "") }
+            val index = step("pages") { RemoteIndex.read(list.revision(), list.count(), list::next) }
+            val listed = step("names") { names.libraryNames(folder).let { inLibrary -> index.entries.filter { inLibrary(it.path) } } }
+            step("unchanged") { check(Bridge.readIndex(folder, index.revision).unchanged()) }
             put("entries", listed.size)
             // Every result stays reachable until the last one is measured.
-            Reference.reachabilityFence(text)
-            Reference.reachabilityFence(json)
-            Reference.reachabilityFence(tree)
+            Reference.reachabilityFence(list)
+            Reference.reachabilityFence(index)
         } catch (e: Throwable) {
             put("error", e.toString().take(300))
         }
