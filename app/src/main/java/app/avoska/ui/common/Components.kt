@@ -4,6 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,23 +19,26 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -90,19 +94,28 @@ fun AppTopBar(
     title: String,
     onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    subtitle: String? = null,
-    subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    onSubtitleClick: (() -> Unit)? = null,
-    /** Follows [subtitle] after a separator, in the secondary text colour. */
-    subtitleSuffix: String? = null,
+    /** Under the title, inside its touch target. */
+    subtitle: (@Composable ColumnScope.() -> Unit)? = null,
+    /** A tap on the title and what is under it; [titleClickLabel] says what it does. */
+    onTitleClick: (() -> Unit)? = null,
+    titleClickLabel: String? = null,
     /** Keeps the title on one line: smaller when it needs that, then cut short. */
     titleOnOneLine: Boolean = false,
     actions: @Composable () -> Unit = {},
 ) {
+    // The bar gives its title no more than its height, and three lines are higher from 1.15 times the text size.
+    val density = LocalDensity.current
+    var titleHeight by remember { mutableStateOf(0.dp) }
     TopAppBar(
         modifier = modifier,
+        expandedHeight = maxOf(TopAppBarDefaults.TopAppBarExpandedHeight, titleHeight),
         title = {
-            Column {
+            val whole = Modifier.wrapContentHeight(unbounded = true).onSizeChanged { titleHeight = with(density) { it.height.toDp() } }
+            Column(
+                if (onTitleClick == null) whole
+                else whole.heightIn(min = 48.dp).clickable(onClickLabel = titleClickLabel, role = Role.Button, onClick = onTitleClick),
+                verticalArrangement = Arrangement.Center,
+            ) {
                 val style = MaterialTheme.typography.titleLarge
                 Text(
                     title,
@@ -111,15 +124,7 @@ fun AppTopBar(
                     maxLines = if (titleOnOneLine) 1 else Int.MAX_VALUE,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (subtitle != null) {
-                    Text(
-                        statusText(subtitle, subtitleSuffix),
-                        modifier = if (onSubtitleClick != null) Modifier.clickable(onClick = onSubtitleClick) else Modifier,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        color = subtitleColor,
-                    )
-                }
+                subtitle?.invoke(this)
             }
         },
         navigationIcon = {
@@ -140,17 +145,6 @@ fun AppTopBar(
  */
 @Composable
 internal fun isLargeText(): Boolean = LocalDensity.current.fontScale >= 1.5f
-
-/** [status], then [suffix] after a separator in the secondary text colour. */
-@Composable
-internal fun statusText(status: String, suffix: String?): AnnotatedString {
-    val separator = stringResource(R.string.separator)
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
-    return buildAnnotatedString {
-        append(status)
-        if (suffix != null) withStyle(SpanStyle(color = secondary)) { append(separator + suffix) }
-    }
-}
 
 /** The gear that opens Settings, at the end of a top bar. */
 @Composable

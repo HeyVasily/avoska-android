@@ -6,6 +6,7 @@ import app.avoska.engine.DeviceIds
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.ListSource
+import app.avoska.engine.NetworkWait
 import app.avoska.engine.askedBecause
 
 // The setup of several computers on Your computers: what follows from the engine's state and the
@@ -125,7 +126,11 @@ internal fun EngineStatus.nextAccept(setup: Setup?, memory: AcceptMemory): Folde
 /** A computer being saved, or whose save failed. */
 internal data class Save(val id: String, val untrusted: Boolean = false, val failed: Boolean = false)
 
-internal enum class ComputerState { ADDING, NOT_SAVED, CONNECTING, NOT_CONNECTED, LOOKING, AWAITING_APPROVAL, CONNECTED, READY }
+/** [NOT_FOUND]: still looked for, [SEARCH_MILLIS] after the search began. */
+internal enum class ComputerState { ADDING, NOT_SAVED, CONNECTING, NOT_CONNECTED, NO_NETWORK, LOOKING, NOT_FOUND, AWAITING_APPROVAL, CONNECTED, READY }
+
+/** How long a computer is looked for before Your computers says what to check on it; one that is on answers within half a minute. */
+internal const val SEARCH_MILLIS = 60_000L
 
 /** [name]: null until the computer said it. [folders]: how many it shares. */
 internal data class ComputerRow(val id: String, val name: String?, val state: ComputerState, val folders: Int = 0) {
@@ -133,14 +138,17 @@ internal data class ComputerRow(val id: String, val name: String?, val state: Co
     val canRemove: Boolean get() = folders == 0
 }
 
-internal fun computerRows(status: EngineStatus, setup: Setup?, saves: List<Save>): List<ComputerRow> {
+/** [notFound]: the computers whose search took [SEARCH_MILLIS]. */
+internal fun computerRows(status: EngineStatus, setup: Setup?, saves: List<Save>, notFound: Set<String> = emptySet()): List<ComputerRow> {
     val configured = status.devices.map { device ->
         val state = when {
             status.isReady(device.id, setup) -> ComputerState.READY
             device.connected -> ComputerState.CONNECTED
             device.awaitingApproval -> ComputerState.AWAITING_APPROVAL
+            status.changesWait == NetworkWait.NO_NETWORK && status.connection != Connection.Disabled -> ComputerState.NO_NETWORK
             status.connection == Connection.Connecting -> ComputerState.CONNECTING
             status.connection == Connection.Disabled || status.connection is Connection.Failed -> ComputerState.NOT_CONNECTED
+            device.id in notFound -> ComputerState.NOT_FOUND
             else -> ComputerState.LOOKING
         }
         ComputerRow(device.id, device.name, state, status.folders.count { device.id in it.deviceIds })

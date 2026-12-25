@@ -28,6 +28,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Rename dialog | `files-rename-light.png` | `files-rename-dark.png` | none |
 | Folder menu, folder on the phone | `files-folder-menu-light.png` | `files-folder-menu-dark.png` | none |
 | Bar on mobile data with changes and large files kept for Wi-Fi | `files-bar-mobile-light.png` | `files-bar-mobile-dark.png` | none |
+| The same on a 320 dp screen with text at twice its size | `files-bar-mobile-small-light.png` | `files-bar-mobile-small-dark.png` | none |
 | Bar while large files wait for Wi-Fi | `files-bar-large-wait-light.png` | `files-bar-large-wait-dark.png` | none |
 | Bar with changes to send | `files-bar-send-light.png` | `files-bar-send-dark.png` | none |
 | Bar after a failure, Try again | `files-bar-failed-light.png` | `files-bar-failed-dark.png` | none |
@@ -35,11 +36,17 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | One-time download and send over mobile data | `files-once-both-light.png` | `files-once-both-dark.png` | none |
 | One-time send over mobile data | `files-once-send-light.png` | `files-once-send-dark.png` | none |
 | Pull to refresh while roaming | `files-once-roaming-light.png` | `files-once-roaming-dark.png` | none |
+| Why nothing syncs: the phone waits for Wi-Fi | `status-wifi-light.png` | `status-wifi-dark.png` | none |
+| Why nothing syncs: no computer found, and Background sync is off | `status-not-found-light.png` | `status-not-found-dark.png` | none |
+| The same on a 320 dp screen with text at twice its size | `status-not-found-small-light.png` | `status-not-found-small-dark.png` | none |
+| Why nothing syncs: the folder is paused on the computer | `status-folder-paused-light.png` | `status-folder-paused-dark.png` | none |
+| Files after a failed sync, with changes that were not sent | `files-failed-light.png` | `files-failed-dark.png` | none |
 | Folder menu with Download now, folder not on the phone | `files-folder-download-light.png` | `files-folder-download-dark.png` | none |
 | Delete everywhere confirmation, folder | `files-folder-delete-light.png` | `files-folder-delete-dark.png` | none |
 | Changes from the phone in their rows, with the line of pending changes | `files-changes-light.png` | `files-changes-dark.png` | none |
 | Menu of a folder with a waiting delete | `files-changes-menu-light.png` | `files-changes-menu-dark.png` | none |
 | Pending changes | `pending-changes-light.png` | `pending-changes-dark.png` | none |
+| Pending changes that were not sent, with their reasons | `pending-changes-failed-light.png` | `pending-changes-failed-dark.png` | none |
 | The line of a computer that asks to connect, over the changes | `files-request-light.png` | `files-request-dark.png` | none |
 | Pending changes with a computer that asks to connect | `pending-request-light.png` | `pending-request-dark.png` | none |
 | Your computers with a computer that asks to connect | `setup-request-light.png` | `setup-request-dark.png` | none |
@@ -79,6 +86,8 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Your computers, three computers without a folder | `setup-waiting-light.png` | `setup-waiting-dark.png` | none |
 | Your computers, one of two ready, with its folders | `setup-folders-light.png` | `setup-folders-dark.png` | none |
 | Your computers, offers that need an answer | `setup-offers-light.png` | `setup-offers-dark.png` | none |
+| Your computers, one not found after a minute, with what to check | `setup-not-found-light.png` | `setup-not-found-dark.png` | none |
+| The same on a 320 dp screen with text at twice its size | `setup-not-found-small-light.png` | `setup-not-found-small-dark.png` | none |
 | The scanner after two codes (the emulator draws the camera picture) | `setup-scanner-light.png` | `setup-scanner-dark.png` | none |
 | Files after the selection was lost | `files-selection-lost-light.png` | `files-selection-lost-dark.png` | none |
 | The folder list with Finish setup | `files-finish-setup-light.png` | `files-finish-setup-dark.png` | none |

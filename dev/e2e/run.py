@@ -56,6 +56,27 @@ def counter_since(snapshot, before, group, counter):
     return snapshot[group][counter] - baseline
 
 
+def stops_without_job(log):
+    """
+    How many stops WorkManager logs of runs that it had started without the system's job, in a
+    process whose network Android then blocked. Nothing else may stop a run early.
+    """
+    jobs, blocked, count = {}, False, 0
+    for line in log.splitlines():
+        if state := re.search(r"NetworkRequestConstraintController onBlockedStatusChanged callback (true|false)", line):
+            blocked = state[1] == "true"
+        elif event := re.search(r"WM-SystemJobService: (onStartJob|onStopJob) for .*workSpecId=([0-9a-f-]+)", line):
+            jobs[event[2]] = event[1]
+        elif event := re.search(
+                r"WM-GreedyScheduler: Constraints (not met: Cancelling|met: Scheduling) work ID .*workSpecId=([0-9a-f-]+)", line):
+            if event[1].startswith("not"):
+                count += blocked and event[2] not in jobs
+                jobs.pop(event[2], None)
+            elif jobs.get(event[2]) == "onStopJob":
+                del jobs[event[2]]
+    return count
+
+
 def background_sync_restarted(snapshot, before):
     return (counter_since(snapshot, before, "job", "starts") > 0
             and snapshot["transfer"]["phase"] == "RUNNING" and not snapshot["session"]["visible"])
@@ -384,7 +405,7 @@ class Scenario:
 
     def paused_for_network(self):
         def paused():
-            reasons = {"Changes sync on Wi-Fi", "No network connection"}
+            reasons = {"Waiting for Wi-Fi", "No network"}
             return self.ui.named("Sync paused") is not None and any(
                 reasons.intersection(text.splitlines()) for text in self.ui.texts
             )
@@ -548,6 +569,19 @@ class Scenario:
         if status != 0:
             raise Failure("could not mark the crash buffer")
 
+    def log_so_far(self):
+        """
+        The device log up to now. Its record in the file can lag behind what the app already
+        reports, so a marker written last says when all before it has arrived.
+        """
+        marker = f"log-record-{secrets.token_hex(8)}"
+        self.device.require("shell", "log", "-t", "AvoskaTest", marker)
+        deadline = monotonic() + 30
+        while marker not in (log := self.log_texts()[0]):
+            if monotonic() > deadline:
+                raise Failure("the record of the device log is more than 30 s behind")
+        return log
+
     # The device log since the start of the run and the app's own log files.
     def log_texts(self):
         self.log_access()
@@ -648,7 +682,7 @@ class Scenario:
         self.wait(25, "resume fixture stages its first blocks", device.has_part)
         self.pause_peer()
         self.wait(15, "waiting notification after pausing the peer",
-                  self.running_notification_matches, r"android\.text=.*Waiting for a device")
+                  self.running_notification_matches, r"android\.text=.*Waiting for a computer")
         ui.go_home()
         ui.open_shade()
         self.wait(15, "notification Stop action", ui.has, "Stop")
@@ -826,18 +860,26 @@ class Scenario:
         self.wait_disconnected()
         self.hold_transfer()
         stopped = self.cursor()
+        logged = len(self.log_texts()[0])
         self.battery(charging=True)
+        # WorkManager may start the run in the process that is still alive, before the system's job.
+        # Android soon takes the network from such a process, which stops the run until the job starts it.
         self.wait_probe(180, "charging again starts the run again",
-                        lambda d: counter_since(d, stopped, "worker", "starts") == 1
+                        lambda d: counter_since(d, stopped, "worker", "starts") >= 1
                         and d["transfer"]["phase"] == "RUNNING" and d["transfer"]["kind"] == "UPDATE")
-        self.wait(60, "the run has a connection again", self.peer_connected)
+        self.wait(120, "the run has a connection again", self.peer_connected)
+        connected = self.cursor()
+        blocked = stops_without_job(self.log_so_far()[logged:])
+        self.expect(f"no run ends before that, and only the {blocked} without the system's job are stopped",
+                    lambda d: counter_since(d, stopped, "worker", "ends") == 0
+                    and counter_since(d, stopped, "worker", "stops") <= blocked)
         device.shell("svc", "wifi", "disable")
         self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
         # WorkManager stops the run for its network, unless the run paused for it first.
         self.wait_probe(60, "leaving the allowed network ends the run and its session",
-                        lambda d: (counter_since(d, stopped, "worker", "stops") == 1
+                        lambda d: (counter_since(d, connected, "worker", "stops") == 1
                                    and d["worker"]["stopReason"] == STOP_REASON_CONSTRAINT_CONNECTIVITY
-                                   or counter_since(d, stopped, "worker", "ends") == 1
+                                   or counter_since(d, connected, "worker", "ends") == 1
                                    and d["worker"]["result"] == "Paused(reason=NETWORK)")
                         and d["session"]["holds"] == 0 and not d["engine"]["running"])
         self.check("leaving the allowed network ends a periodic run")
@@ -992,7 +1034,7 @@ class Scenario:
             for size in sizes:
                 self.wait(120, f"Sizes/{size}.bin arrives over mobile data", self.matches_peer_file, f"Sizes/{size}.bin")
             self.wait_probe(60, "the automatic run has ended", TRANSFER_IDLE)
-            self.wait(30, "the bar says large files wait for Wi-Fi", ui.has, "Large files download on Wi-Fi")
+            self.wait(30, "the bar says large files wait for Wi-Fi", ui.has, "Large files wait for Wi-Fi")
             for name in large:
                 self.wait(10, f"{name} waits for Wi-Fi", negate(device.library_has), name)
             self.check("on mobile data small files arrive by themselves and large files wait for Wi-Fi")

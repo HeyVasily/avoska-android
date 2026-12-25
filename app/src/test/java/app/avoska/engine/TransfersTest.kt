@@ -1,6 +1,7 @@
 package app.avoska.engine
 
 import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.LogNotice
 import app.avoska.transfer.NetworkState
 import app.avoska.transfer.UPDATE_BUDGET_MILLIS
 import app.avoska.transfer.UpdateRun
@@ -16,6 +17,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -1350,7 +1352,7 @@ class TransfersTest {
         f.host.accept = false
         assertFalse(f.transfers.request(SYNC))
         assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
-        assertEquals(SyncFailure.OTHER, f.transfers.state.value.failure)
+        assertEquals(SyncFailure.REFUSED, f.transfers.state.value.failure)
 
         f.host.accept = true
         assertTrue(f.transfers.request(SYNC))
@@ -2031,13 +2033,14 @@ class TransfersTest {
         f.backend.available = 1
         assertEquals(TransferResult.Failed(SyncFailure.OUT_OF_SPACE), f.transfers.run(UPDATE))
         f.backend.available = Long.MAX_VALUE
-        for (reason in listOf("peers-failed", "storage-error")) {
+        for ((reason, failure) in listOf("peers-failed" to SyncFailure.NOT_SENT, "storage-error" to SyncFailure.STORAGE)) {
             f.backend.terminal += TransferProgress("failed", reason, emptyList())
-            assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
+            assertEquals(TransferResult.Failed(failure), f.transfers.run(UPDATE))
+            assertEquals(failure, f.transfers.state.value.failure)
         }
         f.backend.indexRead = false
         f.backend.catalogue += ONE
-        assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
+        assertEquals(TransferResult.Failed(SyncFailure.LIST_UNREAD), f.transfers.run(UPDATE))
         assertTrue(f.transfers.request(SYNC))
         // WorkManager tries a deferred run again and again: one entry.
         repeat(2) { assertEquals(TransferResult.Busy, f.transfers.run(UPDATE)) }
@@ -2052,6 +2055,11 @@ class TransfersTest {
                 "Automatic sync not started: another transfer is running or waiting",
             ),
             DiagnosticLog.events().map { it.message }.filter { "failed" in it || "ended" in it || "not started" in it },
+        )
+        // View log names the folder; what interrupted its download is the failure that follows.
+        assertEquals(
+            listOf(LogNotice.Reason.NOT_SENT, LogNotice.Reason.STORAGE).map { LogNotice(LogNotice.Kind.FAILED, LogNotice.Subject.AUTOMATIC_SYNC, it, ONE.folderId) },
+            DiagnosticLog.events().mapNotNull { it.notice }.filter { it.folder != null },
         )
     }
 
@@ -2133,6 +2141,42 @@ class TransfersTest {
         assertEquals(listOf<Int?>(2, 1), left)
         assertEquals(emptyList<PhoneChange>(), f.backend.changes)
         assertEquals(listOf(listOf(ONE)), f.backend.starts)
+    }
+
+    /** A run that a waiting deletion starts on low storage does not fill what is left. */
+    @Test
+    fun anAutomaticRunOnLowStorageSendsChangesAndDownloadsNothing() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.storageLow = true
+        f.backend.changes += change("a", ONE.folderId)
+        assertEquals(TransferResult.Finished(0), f.transfers.run(UPDATE))
+        assertEquals(listOf("a"), f.backend.changeStarts)
+        assertEquals(emptyList<List<FileRef>>(), f.backend.starts)
+        // The user's own Sync goes on until the storage is full.
+        assertEquals(TransferResult.Finished(2), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun anAutomaticRunStopsItsDownloadsOnceStorageIsLow() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val run = async { f.transfers.run(UPDATE) }
+        while (f.backend.starts.isEmpty()) delay(10)
+        f.backend.storageLow = true
+        assertEquals(TransferResult.Finished(0), run.await())
+        assertEquals(emptyList<FileRef>(), f.backend.fetched)
+        assertTrue("its parts stay for the next run", "cancel" in f.backend.cleanup)
+    }
+
+    /** The bridge could not restore the folder after the change and stopped Syncthing: automatic runs give up as after any failure. */
+    @Test
+    fun aChangeThatStopsSyncthingCountsAsFailed() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += change("a", ONE.folderId)
+        f.backend.changeAnswer = { throw IOException("Syncthing is not running") }
+        repeat(Transfers.MAX_CHANGE_FAILURES + 2) { f.transfers.run(UPDATE) }
+        assertEquals(List(Transfers.MAX_CHANGE_FAILURES) { "a" }, f.backend.changeStarts)
+        assertEquals(Transfers.MAX_CHANGE_FAILURES, f.backend.changes.single().failures)
     }
 
     @Test
@@ -2501,6 +2545,8 @@ class TransfersTest {
             else -> null
         }
         override fun freeBytes() = available
+        var storageLow = false
+        override fun mayDownload(request: TransferRequest) = request.kind != SyncKind.UPDATE || !storageLow
         override fun estimate(request: TransferRequest) = preview
         override fun connected() = online
         /** Folders whose computers are not connected while others are. */

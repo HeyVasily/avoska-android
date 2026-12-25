@@ -79,7 +79,7 @@ import app.avoska.ui.files.FilesTopBar
 import app.avoska.ui.files.SelectionLostBanner
 import app.avoska.ui.common.SettingsAction
 import app.avoska.engine.Connection
-import app.avoska.ui.files.ConnectionDetails
+import app.avoska.ui.files.SyncDetails
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -319,7 +319,7 @@ class LongLabelsTest {
     @Composable
     private fun FolderHeader(name: String, fontScale: Float) {
         CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-            FilesTopBar(name, ConnectionDetails(Connection.Online(1, 1), emptyList(), canOpenDiscovery = false), {}, {}, {}, {}) {
+            FilesTopBar(name, SyncDetails(null, listOf(DemoData.initialState().devices.first())), {}, {}, {}) {
                 // As many buttons as Files has.
                 repeat(2) { SettingsAction {} }
             }

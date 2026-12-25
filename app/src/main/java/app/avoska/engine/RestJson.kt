@@ -285,6 +285,13 @@ data class EventBatch(
     val missed: Boolean = false,
 )
 
+/** GET /rest/db/completion: whether the computer it was asked for shares the folder, or paused it. */
+fun parseRemoteFolder(json: JsonElement): RemoteFolder = when ((json as? JsonObject)?.str("remoteState")) {
+    "notSharing" -> RemoteFolder.NOT_SHARED
+    "paused" -> RemoteFolder.PAUSED
+    else -> RemoteFolder.SHARED
+}
+
 /** Connections, index exchanges and folder password failures ([EncryptionWatch]). */
 private val PEER_EVENTS =
     setOf("DeviceConnected", "DeviceDisconnected", "ClusterConfigReceived", "RemoteIndexUpdated", "Failure")
@@ -338,6 +345,8 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
 val WATCHED_EVENTS = listOf(
     "ConfigSaved", "DeviceConnected", "DeviceDisconnected", "DevicePaused", "DeviceResumed",
     "PendingFoldersChanged", "PendingDevicesChanged", "LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary",
+    // Tells which folders the computer shares and which it paused; see RemoteFolders.
+    "ClusterConfigReceived",
 )
 
 /** PUT /rest/config/devices/{id}: a new device from the defaults, found through discovery. */
@@ -350,7 +359,7 @@ fun newDeviceConfig(defaults: JsonElement, deviceId: String): JsonObject =
  * are `*`, so accepting it downloads nothing. The folder holds files only during a change from
  * the phone, which scans exactly its paths: no watcher and no periodic rescans. Permissions are
  * ignored, so a library copy (0600) matches the computers' file, and Syncthing makes no conflict
- * copies in it.
+ * copies in it. Its trash can keeps the phone's own file when a computer deletes it during a change.
  */
 fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String, password: String? = null): JsonObject =
     folderConfig(defaults, offer.folderId, offer.label, path, listOf(folderDevice(offer.deviceId, password)))
@@ -371,6 +380,7 @@ private fun folderConfig(defaults: JsonElement, id: String, label: String, path:
             "rescanIntervalS" to JsonPrimitive(0),
             "ignorePerms" to JsonPrimitive(true),
             "maxConflicts" to JsonPrimitive(0),
+            "versioning" to JsonObject(mapOf("type" to JsonPrimitive("trashcan"), "cleanupIntervalS" to JsonPrimitive(0))),
             "devices" to JsonArray(devices),
         ),
     )

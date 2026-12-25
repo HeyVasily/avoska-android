@@ -57,6 +57,7 @@ var (
 
 type running struct {
 	app       *syncthing.App
+	gate      *gatedConfig
 	cfg       config.Wrapper
 	homeDir   string
 	job       *downloadJob
@@ -275,7 +276,8 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		r.shutdown()
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	app, err := syncthing.New(cfg, sdb, evLogger, cert, syncthing.Options{NoUpgrade: true})
+	r.gate = &gatedConfig{Wrapper: cfg}
+	app, err := syncthing.New(r.gate, sdb, evLogger, cert, syncthing.Options{NoUpgrade: true})
 	if err != nil {
 		sdb.Close()
 		r.shutdown()
@@ -353,6 +355,10 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 		o.CREnabled = false
 		o.AutoUpgradeIntervalH = 0
 		o.StartBrowser = false
+		// The default, 1 % of the storage, is over 1 GB on many phones. Below
+		// it Syncthing scans nothing, so a full phone could not even delete.
+		// A change needs a little more, see changeReserve.
+		o.MinHomeDiskFree = config.Size{Value: 1, Unit: "MB"}
 		network.apply(o)
 		restrictDevices(c, myID, allowed)
 		// The phone's folders hold files only during a change from the
@@ -364,6 +370,9 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 			f.RescanIntervalS = 0
 			f.IgnorePerms = true
 			f.MaxConflicts = 0
+			// During a delete the phone's own file is in the folder, and a pull
+			// must not destroy it, see restoreMoved. Nothing else is ever there.
+			f.Versioning = config.VersioningConfiguration{Type: "trashcan"}
 		}
 	})
 	if err != nil {
@@ -404,11 +413,36 @@ func (r *running) endReads() {
 	r.reads.Wait()
 }
 
+// gatedConfig is Syncthing's configuration with a gate for new connections.
+//
+// Syncthing stops its parts in no fixed order. When its model closes the
+// connections first, the part that dials connects to the computers again at
+// once, and nobody closes those connections: the socket stays open in this
+// process, and each computer refuses the next session as already connected
+// until its receive timeout, 150 seconds later.
+type gatedConfig struct {
+	config.Wrapper
+	closed atomic.Bool
+}
+
+// IgnoredDevice is asked only before a connection's Hello, which a computer
+// needs to count the connection.
+func (c *gatedConfig) IgnoredDevice(id protocol.DeviceID) bool {
+	return c.closed.Load() || c.Wrapper.IgnoredDevice(id)
+}
+
+// stopApp stops Syncthing, which makes no new connection from here on, and
+// waits until it has stopped.
+func (r *running) stopApp(status svcutil.ExitStatus) {
+	r.gate.closed.Store(true)
+	r.app.Stop(status)
+}
+
 // stop stops the app; lib/syncthing closes the database itself.
 func (r *running) stop() {
 	r.stopDownloads()
 	r.endReads()
-	r.app.Stop(svcutil.ExitSuccess)
+	r.stopApp(svcutil.ExitSuccess)
 	r.app.Wait()
 	r.shutdown()
 }

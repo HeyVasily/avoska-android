@@ -43,6 +43,20 @@ class EventStoreTest {
     }
 
     @Test
+    fun aNoticeStaysBesideItsMessageAndAnUnknownOneLeavesTheMessage() {
+        val file = File(folder.root, "events.log")
+        val notice = LogNotice(
+            LogNotice.Kind.CHANGE_NOT_SENT, LogNotice.Subject.RENAME, LogNotice.Reason.NO_SPACE, folder = "media", amount = 3, free = 1,
+        )
+        // As release 0.8.0 wrote it, and as a later release may.
+        file.writeText("$now\ttag\told\n$now\ttag\tnewer\t{\"kind\":\"LATER\"}\n")
+        EventStore(file) { now }.append(DiagnosticEvent(now, "tag", "long ".repeat(1_000), notice))
+        val events = EventStore(file) { now }.read()
+        assertEquals(listOf(null, null, notice), events.map { it.notice })
+        assertEquals(listOf("old", "newer"), events.take(2).map { it.message })
+    }
+
+    @Test
     fun tornAndOversizedEventsLeaveTheOthersReadable() {
         val file = File(folder.root, "events.log")
         val store = EventStore(file) { now }

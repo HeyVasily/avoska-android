@@ -51,12 +51,7 @@ fun syncedAgo(syncedAtMillis: Long?): String? = folderAgeText(syncedAtMillis?.le
 @Composable
 fun folderAgeText(age: FolderAge?): String? {
     if (age == null) return null
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) {
-            delay(REFRESH_MILLIS)
-            value = System.currentTimeMillis()
-        }
-    }
+    val now = shownNow()
     return when (age) {
         is FolderAge.Synced -> when (val ago = ago(now - age.millis)) {
             Ago.JustNow -> stringResource(R.string.synced_just_now)
@@ -71,6 +66,31 @@ fun folderAgeText(age: FolderAge?): String? {
             is Ago.Days -> pluralStringResource(R.plurals.list_from_days_ago, ago.count, ago.count)
         }
     }
+}
+
+/** "Last seen 3 h ago", refreshed while shown; "Never connected" without a time. */
+@Composable
+internal fun lastSeenText(millis: Long?): String {
+    if (millis == null) return stringResource(R.string.never_connected)
+    return when (val ago = ago(shownNow() - millis)) {
+        Ago.JustNow -> stringResource(R.string.last_seen_just_now)
+        is Ago.Minutes -> pluralStringResource(R.plurals.last_seen_minutes_ago, ago.count, ago.count)
+        is Ago.Hours -> pluralStringResource(R.plurals.last_seen_hours_ago, ago.count, ago.count)
+        is Ago.Days -> if (ago.count == 1) stringResource(R.string.last_seen_yesterday)
+            else pluralStringResource(R.plurals.last_seen_days_ago, ago.count, ago.count)
+    }
+}
+
+/** The clock, read again while shown. */
+@Composable
+private fun shownNow(): Long {
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(REFRESH_MILLIS)
+            value = System.currentTimeMillis()
+        }
+    }
+    return now
 }
 
 private const val MINUTE_MILLIS = 60_000L

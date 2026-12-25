@@ -33,6 +33,8 @@ data class PhoneChange(
     val state: State = State.QUEUED,
     /** Attempts in a row that ended without a result; reset by none, cleared with the entry. */
     val failures: Int = 0,
+    /** Why the last of the [failures] ended so; null without one, or when release 0.8.0 recorded them. */
+    val problem: ChangeProblem? = null,
     /** The destination's index entry once a computer confirmed the change. */
     val result: FileIdentity? = null,
     /**
@@ -72,6 +74,30 @@ data class PhoneChange(
     val moves: List<Pair<String, String?>>
         get() = if (!directory) listOfNotNull(from?.let { it to to })
         else files.map { "$from/$it" to to?.let { t -> "$t/$it" } }
+}
+
+/** Why a computer does not have a change from the phone. */
+data class ChangeProblem(
+    val reason: Reason,
+    /** For [Reason.NO_SPACE]: what the change's copy needs and what was free, or 0 when not known. */
+    val neededBytes: Long = 0,
+    val freeBytes: Long = 0,
+) {
+    enum class Reason { NO_SPACE, NOT_CONFIRMED, STORAGE, OTHER }
+
+    companion object {
+        /** From the bridge's reason; one it does not name is [Reason.OTHER]. */
+        fun of(progress: ChangeProgress) = ChangeProblem(
+            when (progress.reason) {
+                "no-space" -> Reason.NO_SPACE
+                "no-confirmation" -> Reason.NOT_CONFIRMED
+                "storage-error" -> Reason.STORAGE
+                else -> Reason.OTHER
+            },
+            progress.spaceNeeded,
+            progress.spaceFree,
+        )
+    }
 }
 
 /** A folder's content for a change from the phone: [files] and subdirectories [dirs], relative to it. */
@@ -171,7 +197,7 @@ class PhoneChanges(
         if (overlaps(mutable.value.filter { it.folderId == change.folderId }, change)) {
             return Result.failure(RefusedChange(ChangeRefusal.PENDING_CHANGE))
         }
-        val entry = change.copy(id = UUID.randomUUID().toString(), failures = 0, result = null, attempted = false, phoneIds = emptyList())
+        val entry = change.copy(id = UUID.randomUUID().toString(), failures = 0, problem = null, result = null, attempted = false, phoneIds = emptyList())
         save(mutable.value + entry)?.let { return Result.failure(it) }
         Result.success(entry)
     }
@@ -268,6 +294,15 @@ class PhoneChanges(
                 put("size", c.size)
                 put("state", c.state.name.lowercase(Locale.ROOT))
                 if (c.failures > 0) put("failures", c.failures)
+                c.problem?.let {
+                    put("problem", buildJsonObject {
+                        put("reason", it.reason.name.lowercase(Locale.ROOT))
+                        if (it.neededBytes > 0) {
+                            put("needed", it.neededBytes)
+                            put("free", it.freeBytes)
+                        }
+                    })
+                }
                 if (c.attempted) put("attempted", true)
                 if (c.phoneIds.isNotEmpty()) put("phones", JsonArray(c.phoneIds.map(::JsonPrimitive)))
                 if (c.directory) {
@@ -300,6 +335,13 @@ class PhoneChanges(
                 fun field(key: String) = requireNotNull((r[key] as? JsonPrimitive)?.contentOrNull)
                 return FileIdentity(field("name"), requireNotNull((r["size"] as? JsonPrimitive)?.longOrNull), field("modTime"), field("version"), field("blocksHash"))
             }
+            // Only shown, so a reason this version does not know leaves the queue readable.
+            fun problem(p: JsonObject) = ChangeProblem(
+                ChangeProblem.Reason.entries.firstOrNull { it.name.equals((p["reason"] as? JsonPrimitive)?.contentOrNull, ignoreCase = true) }
+                    ?: ChangeProblem.Reason.OTHER,
+                (p["needed"] as? JsonPrimitive)?.longOrNull ?: 0,
+                (p["free"] as? JsonPrimitive)?.longOrNull ?: 0,
+            )
             fun texts(key: String) = (row[key] as? JsonArray)?.map { requireNotNull((it as? JsonPrimitive)?.contentOrNull) }.orEmpty()
             val result = (row["result"] as? JsonObject)?.let(::identity)
             PhoneChange(
@@ -312,6 +354,7 @@ class PhoneChanges(
                 size = (row["size"] as? JsonPrimitive)?.longOrNull ?: 0L,
                 state = PhoneChange.State.valueOf(requireNotNull(text("state")).uppercase(Locale.ROOT)),
                 failures = (row["failures"] as? JsonPrimitive)?.intOrNull ?: 0,
+                problem = (row["problem"] as? JsonObject)?.let(::problem),
                 result = result,
                 attempted = (row["attempted"] as? JsonPrimitive)?.booleanOrNull == true,
                 phoneIds = texts("phones"),

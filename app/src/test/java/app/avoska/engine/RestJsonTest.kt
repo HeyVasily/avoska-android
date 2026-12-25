@@ -231,7 +231,7 @@ class RestJsonTest {
             since = 19,
         )
         assertEquals(23, batch.lastId)
-        assertEquals(1, batch.count) // DeviceDisconnected only
+        assertEquals(2, batch.count) // not StateChanged and Failure
         assertEquals(
             listOf(
                 SyncthingEvent("ClusterConfigReceived", device = peer),

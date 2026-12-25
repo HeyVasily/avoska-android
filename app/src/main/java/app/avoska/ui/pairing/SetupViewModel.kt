@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collectLatest
@@ -90,6 +91,7 @@ internal class SetupViewModel(
     private val settings: AppSettings,
     private val elapsedMillis: () -> Long = SystemClock::elapsedRealtime,
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val searchMillis: Long = SEARCH_MILLIS,
 ) : ViewModel() {
     private data class Memory(
         val saves: List<Save> = emptyList(),
@@ -100,6 +102,8 @@ internal class SetupViewModel(
         val scan: ScanState = ScanState(),
         val acceptFailed: FolderOffer? = null,
         @get:StringRes val removeFailed: Int? = null,
+        /** The computers looked for as long as [SEARCH_MILLIS]; the search goes on. */
+        val notFound: Set<String> = emptySet(),
     )
 
     private val memory = MutableStateFlow(Memory())
@@ -108,6 +112,9 @@ internal class SetupViewModel(
     private val setup = settings.preferences.map { it.setup }.distinctUntilChanged()
     private val saveJobs = mutableMapOf<String, Job>()
 
+    /** The minute of each computer that is looked for. */
+    private val searches = mutableMapOf<String, Job>()
+
     /** The computers seen in Syncthing's own configuration since the app started. */
     private val configuredBefore = mutableSetOf<String>()
 
@@ -115,6 +122,7 @@ internal class SetupViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), current())
 
     init {
+        viewModelScope.launch { combine(engine.status, setup, ::timeSearches).collect() }
         viewModelScope.launch {
             engine.status.collect { status ->
                 if (status.configurationRead) configuredBefore += status.devices.map { it.id }
@@ -134,12 +142,33 @@ internal class SetupViewModel(
         }
     }
 
+    /** Starts the minute of each computer now looked for and ends it for the others: found, removed, or without a network. */
+    private fun timeSearches(status: EngineStatus, setup: Setup?) {
+        val looking = computerRows(status, setup, emptyList()).filter { it.state == ComputerState.LOOKING }.map { it.id }.toSet()
+        val ended = searches.keys - looking
+        ended.forEach { searches.remove(it)?.cancel() }
+        if (ended.isNotEmpty()) memory.update { it.copy(notFound = it.notFound - ended) }
+        for (id in looking - searches.keys) searches[id] = viewModelScope.launch {
+            delay(searchMillis)
+            memory.update { it.copy(notFound = it.notFound + id) }
+        }
+    }
+
+    /** Dials the computers at once and gives each another minute. */
+    fun lookAgain() {
+        searches.values.forEach { it.cancel() }
+        searches.clear()
+        memory.update { it.copy(notFound = emptySet()) }
+        timeSearches(engine.status.value, settings.preferences.value.setup)
+        viewModelScope.launch { engine.refreshList(null) }
+    }
+
     private fun current() = stateFor(engine.status.value, settings.preferences.value.setup, memory.value)
 
     private fun stateFor(status: EngineStatus, setup: Setup?, m: Memory): SetupUiState {
         val plan = status.offerPlan(setup, m.accepts)
         return SetupUiState(
-            computers = computerRows(status, setup, m.saves),
+            computers = computerRows(status, setup, m.saves, m.notFound),
             folders = folderRows(status, plan),
             asked = status.offerItems(plan.asked),
             phoneName = status.thisDeviceName,

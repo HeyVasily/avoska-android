@@ -3,8 +3,11 @@ package app.avoska.engine
 import app.avoska.engine.EngineRunTest.Companion.A
 import app.avoska.engine.EngineRunTest.Companion.B
 import app.avoska.engine.EngineRunTest.Companion.FOLDER
+import app.avoska.Preferences
 import app.avoska.ui.files.SyncBar
+import app.avoska.ui.files.SyncReason
 import app.avoska.ui.files.syncBar
+import app.avoska.ui.files.syncReason
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -14,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,6 +34,8 @@ import java.util.concurrent.TimeUnit
 /** When the engine reads a folder's list, and that a list it could not read changes and removes nothing. */
 class FolderListTest {
     @get:Rule val tmp = TemporaryFolder()
+    /** What a kill leaves on the storage. */
+    @get:Rule val killed = TemporaryFolder()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val syncthing = EngineRunTest.FakeSyncthing()
@@ -47,11 +53,16 @@ class FolderListTest {
     @After
     fun tearDown() = scope.cancel()
 
-    private fun engine(beforeRead: () -> Unit = {}) = RestSyncEngine(
-        scope, syncthing, File(tmp.root, "home"), File(tmp.root, "folders"),
-        SelectionStore(selectionFile),
-        StatusCache(File(tmp.root, "status.json")),
-        Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library"), beforeRead = beforeRead), MutableStateFlow(Decision.ANYWHERE),
+    private fun engine(
+        root: File = tmp.root,
+        syncthing: EngineRunTest.FakeSyncthing = this.syncthing,
+        write: (File, JsonObject) -> Unit = ::writeAtomicJson,
+        beforeRead: () -> Unit = {},
+    ) = RestSyncEngine(
+        scope, syncthing, File(root, "home"), File(root, "folders"),
+        SelectionStore(if (root == tmp.root) selectionFile else File(root, "selection.json")),
+        StatusCache(File(root, "status.json")),
+        Catalogue(File(root, "catalogue.json"), File(root, "library"), beforeRead = beforeRead, write = write), MutableStateFlow(Decision.ANYWHERE),
         transferHost = EngineRunTest.Host(),
         deviceName = "Test phone",
         restApi = { RestApi(it, syncthing.rest) },
@@ -281,5 +292,111 @@ class FolderListTest {
         val status = engine.status.first { it.libraryRead }
         assertEquals(8, status.onDeviceBytes)
         assertTrue(status.hasSelectionOrCopies)
+    }
+
+    /** The [name] of the folder in the library or in Syncthing's folder under [root]. */
+    private fun place(root: File, top: String, name: String) = File(root, "$top/${folderDirName(FOLDER)}/$name")
+
+    private fun File.moveTo(to: File) {
+        checkNotNull(to.parentFile).mkdirs()
+        check(renameTo(to)) { "$this did not move" }
+    }
+
+    /**
+     * Bringing back the file of a deletion can read all of it: the app opens meanwhile, says no wrong
+     * reason, and reads its rows only after.
+     */
+    @Test
+    fun theAppOpensWhileTheFileOfADeletionIsBroughtBack() = test {
+        val first = engine()
+        sync(first, 2)
+        first.noSession.first { it }
+        place(tmp.root, "library", A).moveTo(place(tmp.root, "folders", A))
+        File(tmp.root, "home").mkdirs()
+        File(tmp.root, "home/phone-change.json").writeText("{}")
+        File(tmp.root, "changes.json").writeText(
+            """{"version":1,"changes":[{"id":"1","folder":"$FOLDER","kind":"delete","from":"$A","size":4,"state":"queued","attempted":true}]}""")
+        val begun = CountDownLatch(1)
+        val held = CountDownLatch(1)
+        syncthing.onRestore = {
+            begun.countDown()
+            check(held.await(30, TimeUnit.SECONDS)) { "the engine waits for it" }
+            place(tmp.root, "folders", A).moveTo(place(tmp.root, "library", A))
+        }
+        val engine = engine(beforeRead = { bringMovedFilesBack(syncthing, File(tmp.root, "home")) })
+        engine.setAppVisible(true)
+        assertTrue(begun.await(30, TimeUnit.SECONDS))
+        // The rule for low storage needs neither the rows nor the selection.
+        assertTrue(engine.deletionWaitsNow() && engine.deletionWaits.first())
+        repeat(2) {
+            val status = engine.status.value
+            assertFalse(status.libraryRead)
+            assertEquals(listOf(SyncReason.Connecting, SyncReason.Connecting), listOf(null, FOLDER).map { syncReason(status, Preferences(), it) })
+            delay(300)
+        }
+        assertEquals(1, syncthing.starts.size)
+        held.countDown()
+        engine.status.first { it.libraryRead }
+        assertEquals(setOf(A, B), engine.shows(A, B).onDevice.map { it.ref.path }.toSet())
+        assertEquals(setOf(A, B), Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")).entries(FOLDER).keys)
+    }
+
+    /** A deletion moves a file only once its row is on the storage, also when the write after the download failed. */
+    @Test
+    fun aFileDeletedRightAfterItsDownloadComesBackWithItsRowAfterAKill() = test {
+        var full = true
+        val engine = engine(write = { file, json -> if (full) throw IOException("no space") else writeAtomicJson(file, json) })
+        engine.open()
+        // The file for the rows of finished downloads cannot be written either.
+        val added = File(tmp.root, "catalogue-added.jsonl")
+        assertTrue(added.mkdir())
+        assertEquals(TransferResult.Failed(SyncFailure.OTHER), engine.transfers.run(TransferRequest(SyncKind.SYNC)))
+        assertEquals(setOf(A, B), copies())
+        full = false
+        assertTrue(added.delete())
+        assertFalse(File(tmp.root, "catalogue.json").exists())
+        engine.fileList(FOLDER, "").first { list -> list.onDevice.map { it.ref.path }.toSet() == setOf(A, B) }
+        assertEquals(null, engine.deleteEverywhere(FOLDER, A))
+        syncthing.onChange = { (source) ->
+            source.moveTo(place(tmp.root, "folders", A))
+            File(tmp.root, "home").mkdirs()
+            File(tmp.root, "home/phone-change.json").writeText("{}")
+            // Files that another write replaces meanwhile may be missing, as after a kill.
+            tmp.root.copyRecursively(killed.root, overwrite = true) { _, _ -> OnErrorAction.SKIP }
+            ChangeProgress("failed")
+        }
+        engine.transfers.run(TransferRequest(SyncKind.SYNC))
+        assertFalse(place(killed.root, "library", A).exists())
+
+        val next = EngineRunTest.FakeSyncthing()
+        next.onRestore = { place(killed.root, "folders", A).moveTo(place(killed.root, "library", A)) }
+        val after = engine(killed.root, next, beforeRead = { bringMovedFilesBack(next, File(killed.root, "home")) })
+        after.status.first { it.libraryRead }
+        assertEquals(setOf(A, B), after.fileList(FOLDER, "").first().onDevice.map { it.ref.path }.toSet())
+        assertEquals(setOf(A, B), Catalogue(File(killed.root, "catalogue.json"), File(killed.root, "library")).entries(FOLDER).keys)
+        assertEquals(A, after.phoneChanges.value.single().from)
+    }
+
+    /** A computer that connects while the first list is read counts at once, so nothing says that it was not found. */
+    @Test
+    fun aComputerCountsAsConnectedWhileTheFirstListIsRead() = test {
+        val held = CountDownLatch(1)
+        val begun = CountDownLatch(1)
+        syncthing.answersConnected = false
+        syncthing.onRead = {
+            begun.countDown()
+            check(held.await(30, TimeUnit.SECONDS)) { "the list is held" }
+        }
+        val engine = engine()
+        engine.setAppVisible(true)
+        val status = engine.status.first { s -> s.devices.any { it.connected } }
+        assertTrue(begun.await(30, TimeUnit.SECONDS))
+        assertEquals(ListSource.STARTING, engine.status.value.listSource)
+        // Whether it shares the folder is asked a moment later, and before the list is read.
+        assertTrue(listOf(null, FOLDER).map { syncReason(status, Preferences(), it) }.all { it == null || it == SyncReason.Connecting })
+        engine.status.first { syncReason(it, Preferences(), FOLDER) == null }
+        assertEquals(1, held.count)
+        held.countDown()
+        engine.status.first { it.listSource == ListSource.LIVE }
     }
 }

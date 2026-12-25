@@ -10,7 +10,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.time.Duration
 
-internal data class DiagnosticEvent(val millis: Long, val tag: String, val message: String)
+/** [message] goes into the report; [notice] is for View log only. */
+internal data class DiagnosticEvent(val millis: Long, val tag: String, val message: String, val notice: LogNotice? = null)
 
 /**
  * Diagnostic events, oldest first, one per line, in [file] and the older file it last replaced.
@@ -32,7 +33,9 @@ internal class EventStore(
 
     fun append(event: DiagnosticEvent) {
         val head = "${event.millis}\t${event.tag}\t"
-        val line = (head + event.message.takeBytes(MAX_EVENT_BYTES - head.length - 1) + "\n").toByteArray()
+        // A message holds no tab, and releases before the notice wrote none after it.
+        val notice = event.notice?.let { "\t" + it.encode() }.orEmpty()
+        val line = (head + event.message.takeBytes(MAX_EVENT_BYTES - head.length - notice.toByteArray().size - 1) + notice + "\n").toByteArray()
         var now = contents ?: open()
         val full = now.bytes + line.size > fileBytes
         if (full || (now.events >= MIN_EVENTS && now.firstMillis <= nowMillis() - MAX_AGE.toMillis())) {
@@ -53,8 +56,9 @@ internal class EventStore(
     }
 
     private fun event(line: String): DiagnosticEvent? {
-        val (millis, tag, message) = line.split('\t', limit = 3).takeIf { it.size == 3 } ?: return null
-        return millis.toLongOrNull()?.let { DiagnosticEvent(it, tag, message) }
+        val parts = line.split('\t', limit = 4).takeIf { it.size >= 3 } ?: return null
+        val (millis, tag, message) = parts
+        return millis.toLongOrNull()?.let { DiagnosticEvent(it, tag, message, parts.getOrNull(3)?.let(LogNotice::decode)) }
     }
 
     /** Reads what [file] holds and cuts off a last line that was not written completely. */

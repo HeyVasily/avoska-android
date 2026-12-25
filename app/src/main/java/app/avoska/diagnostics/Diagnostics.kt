@@ -108,10 +108,14 @@ internal object Diagnostics {
         "App log unavailable.\n"
     }
 
-    /** What View log shows: sync, connection and pairing events, newest first, redacted as in the report. */
+    /**
+     * What View log shows: sync, connection and pairing events, newest first, redacted as in the
+     * report, without those that mean something only there.
+     */
     suspend fun recentEvents(status: EngineStatus, prefs: Preferences): List<DiagnosticEvent> = withContext(Dispatchers.Default) {
         val redactor = DiagnosticRedactor.forState(prefs.networkServers, status)
-        DiagnosticLog.events().asReversed().filter { it.tag == DiagnosticLog.TAG }
+        DiagnosticLog.events().asReversed()
+            .filter { it.tag == DiagnosticLog.TAG && it.notice?.kind != LogNotice.Kind.REPORT_ONLY }
             .mapNotNull { event -> redactor.event(event.message)?.let { event.copy(message = DiagnosticText.plain(it)) } }
     }
 

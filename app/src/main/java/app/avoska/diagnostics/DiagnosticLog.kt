@@ -34,17 +34,18 @@ internal object DiagnosticLog {
         )
     }
 
-    fun info(message: String) = record(TAG, message)
+    fun info(message: String, notice: LogNotice? = null) = record(TAG, message, notice = notice)
 
-    fun error(operation: String, error: Exception) = info("Error during $operation: ${DiagnosticText.reason(error)}")
+    fun error(operation: String, error: Exception, notice: LogNotice? = null) =
+        info("Error during $operation: ${DiagnosticText.reason(error)}", notice)
 
-    fun record(tag: String, message: String, millis: Long = System.currentTimeMillis()) {
+    fun record(tag: String, message: String, millis: Long = System.currentTimeMillis(), notice: LogNotice? = null) {
         val safe = redactor().event(message) ?: return
         runCatching { Log.i(tag, DiagnosticText.plain(safe)) } // Android Log has no implementation in JVM tests.
         val target = stores?.let { if (tag == TAG) it.events else it.navigation } ?: return
         writer.executor.execute {
             try {
-                target.append(DiagnosticEvent(millis, tag, safe))
+                target.append(DiagnosticEvent(millis, tag, safe, notice))
             } catch (e: IOException) {
                 runCatching { Log.w(TAG, "Could not keep an event: ${e.javaClass.simpleName}") }
             }
@@ -58,10 +59,10 @@ internal object DiagnosticLog {
      * Runs a worker's [work]: an error that ends it is logged, and so is what [interrupted] says about
      * a cancellation at any point. Its events are on disk when this returns.
      */
-    suspend fun <T> worker(operation: String, interrupted: () -> String? = { null }, work: suspend () -> T): T = try {
+    suspend fun <T> worker(operation: String, interrupted: () -> Pair<String, LogNotice?>? = { null }, work: suspend () -> T): T = try {
         work()
     } catch (e: CancellationException) {
-        interrupted()?.let(::info)
+        interrupted()?.let { (message, notice) -> info(message, notice) }
         throw e
     } catch (e: Exception) {
         error(operation, e)

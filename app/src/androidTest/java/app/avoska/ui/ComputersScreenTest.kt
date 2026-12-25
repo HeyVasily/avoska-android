@@ -11,13 +11,17 @@ import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -28,6 +32,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -38,6 +43,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -60,6 +67,7 @@ import app.avoska.ui.pairing.KeepScreenOnWhileWaiting
 import app.avoska.ui.pairing.ScannedCode
 import app.avoska.ui.pairing.SetupViewModel
 import app.avoska.ui.theme.AvoskaTheme
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -212,6 +220,110 @@ class ComputersScreenTest {
         compose.onNodeWithText(label(R.string.try_again)).performScrollTo().performClick()
         compose.onNodeWithText(label(R.string.computer_not_saved), substring = true).assertDoesNotExist()
         compose.onNodeWithText(label(R.string.computer_looking), substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    private val home = Device(DemoData.HOME_PC_ID, "Home PC", connected = true)
+    private val lost = Device(DemoData.SCANNED_DEVICE_ID, null, connected = false)
+
+    /** Your computers with [devices] on a screen of [width] by [height] dp, where a computer that does not answer is not found at once. */
+    private fun showComputers(devices: List<Device>, width: Int, height: Int, fontScale: Float = 1f): DemoSyncEngine {
+        val demo = demo(empty.copy(devices = devices))
+        settings.updateSetup { Setup(devices.map { it.id }.toSet()) }
+        val model = SetupViewModel(demo, settings, searchMillis = 0)
+        compose.setContent {
+            AvoskaTheme {
+                Box(Modifier.requiredSize(width.dp, height.dp)) {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                        ComputersScreen(model, onBack = null, onOpenFiles = {}, onShowDeviceId = {}, onOfferPassword = { _, _ -> })
+                    }
+                }
+            }
+        }
+        return demo
+    }
+
+    private fun waitForText(id: Int) =
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(label(id), substring = true).fetchSemanticsNodes().isNotEmpty() }
+
+    private fun bounds(id: Int) = compose.onNodeWithText(label(id), substring = true, useUnmergedTree = true).getUnclippedBoundsInRoot()
+
+    /** The user who waits sees what to check without scrolling: the approval steps close. */
+    @Test
+    fun theHelpForAComputerNotFoundIsInViewOnAUsualScreen() {
+        showComputers(listOf(home, lost), 411, 731)
+        waitForText(R.string.checks_title)
+        compose.onNodeWithText(label(R.string.pairing_share_step)).assertDoesNotExist()
+        val end = bounds(R.string.waiting_for_computers).top
+        for (id in listOf(R.string.computer_not_found, R.string.checks_title, R.string.checks_paused, R.string.look_again)) {
+            assertTrue("${label(id)} is below the button", bounds(id).bottom <= end)
+        }
+    }
+
+    @Test
+    fun aComputerNotFoundIsInViewOnASmallScreenWithLargeText() {
+        showComputers(listOf(home, lost), 320, 568, fontScale = 2f)
+        waitForText(R.string.checks_title)
+        assertTrue(bounds(R.string.computer_not_found).bottom <= bounds(R.string.waiting_for_computers).top)
+    }
+
+    /** Another computer waits for approval: its steps stay open, under the help. */
+    @Test
+    fun theHelpStandsAboveTheApprovalStepsThatAreStillNeeded() {
+        showComputers(listOf(home.copy(connected = false, awaitingApproval = true), lost), 411, 731)
+        waitForText(R.string.checks_title)
+        compose.onNodeWithText(label(R.string.pairing_share_step)).assertExists()
+        assertTrue(bounds(R.string.look_again).bottom <= bounds(R.string.approve_phone_title).top)
+    }
+
+    /** Someone who scrolled down keeps the place when the help comes, and steps opened by hand stay open. */
+    @Test
+    fun theHelpMovesNothingUnderAReader() {
+        val engine = showComputers(listOf(home, lost.copy(awaitingApproval = true)), 320, 568, fontScale = 2f)
+        waitForText(R.string.computer_awaiting_approval)
+        compose.onNodeWithText(label(R.string.enter_id_by_hand)).performScrollTo()
+        val row = bounds(R.string.connected)
+        compose.runOnIdle { engine.reset(empty.copy(devices = listOf(home, lost))) }
+        waitForText(R.string.checks_title)
+        assertEquals(row, bounds(R.string.connected))
+        compose.onNodeWithText(label(R.string.pairing_share_step)).assertExists()
+    }
+
+    @Test
+    fun approvalStepsOpenedByHandStayOpen() {
+        val engine = showComputers(listOf(home, lost.copy(connected = true)), 411, 731)
+        compose.onNodeWithText(label(R.string.pairing_share_step)).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.approve_phone_title)).performClick()
+        compose.runOnIdle { engine.reset(empty.copy(devices = listOf(home, lost))) }
+        waitForText(R.string.checks_title)
+        compose.onNodeWithText(label(R.string.pairing_share_step)).assertExists()
+    }
+
+    /** The card stands in the way of nothing: all of it can be read and its button tapped at 320 dp with large text. */
+    @Test
+    fun aComputerNobodyFoundShowsWhatToCheckOnASmallScreenWithLargeText() {
+        val refreshes = AtomicInteger()
+        val demo = demo(empty.copy(devices = listOf(Device(DemoData.SCANNED_DEVICE_ID, null, connected = false))))
+        val engine = object : SyncEngine by demo {
+            override suspend fun refreshList(folderId: String?): Boolean = false.also { refreshes.incrementAndGet() }
+        }
+        settings.updateSetup { Setup(setOf(DemoData.SCANNED_DEVICE_ID)) }
+        val model = SetupViewModel(engine, settings, searchMillis = 0)
+        compose.setContent {
+            AvoskaTheme {
+                Box(Modifier.requiredSize(320.dp, 568.dp)) {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                        ComputersScreen(model, onBack = null, onOpenFiles = {}, onShowDeviceId = {}, onOfferPassword = { _, _ -> })
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(label(R.string.checks_title)).fetchSemanticsNodes().isNotEmpty() }
+        val id = DeviceIds.short(DemoData.SCANNED_DEVICE_ID)
+        for (text in listOf(label(R.string.checks_online), label(R.string.checks_id, id), label(R.string.checks_paused), label(R.string.checks_keeps_looking))) {
+            compose.onNodeWithText(text).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithText(label(R.string.look_again)).performScrollTo().performClick()
+        compose.waitUntil(10_000) { refreshes.get() == 1 }
     }
 
     @Test

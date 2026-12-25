@@ -5,6 +5,7 @@ import android.content.Intent
 import app.avoska.engine.EngineTrace
 import app.avoska.ui.Screen
 import app.avoska.ui.files.FilesViewModel
+import app.avoska.ui.pairing.SEARCH_MILLIS
 import app.avoska.ui.pairing.SetupViewModel
 import app.avoska.ui.settings.BackupFlowViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
@@ -18,6 +19,8 @@ object DebugHooks {
 
     /** Only real encryption counts for a backup. */
     internal const val fakeBackupEncryption = false
+
+    internal const val searchMillis = SEARCH_MILLIS
 
     @Suppress("UNUSED_PARAMETER")
     fun containerCreated(context: Context) = Unit

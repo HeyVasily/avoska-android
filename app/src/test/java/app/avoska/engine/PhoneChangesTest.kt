@@ -34,6 +34,26 @@ class PhoneChangesTest {
     }
 
     @Test
+    fun theReasonAChangeWasNotSentSurvivesARestart() {
+        val s = store()
+        val entry = s.add(rename("a.mkv", "b.mkv")).getOrThrow()
+        val problem = ChangeProblem(ChangeProblem.Reason.NO_SPACE, neededBytes = 300, freeBytes = 100)
+        s.update(entry.id) { it.copy(failures = 1, problem = problem) }
+        assertEquals(problem, store().changes.value.single().problem)
+
+        // Release 0.8.0 counted failures without a reason; a later release may name one this one does not know.
+        val saved = file.readText()
+        for ((known, reason) in listOf("\"problem\"" to null, "\"no_space\"" to ChangeProblem.Reason.OTHER)) {
+            assertTrue(known in saved)
+            file.writeText(saved.replace(known, "\"unknown\""))
+            val old = store()
+            assertTrue(old.intact)
+            assertEquals(1, old.changes.value.single().failures)
+            assertEquals(reason, old.changes.value.single().problem?.reason)
+        }
+    }
+
+    @Test
     fun aFolderChangeSurvivesARestartAndGuardsEverythingInsideAtBothEnds() {
         val s = store()
         val entry = s.add(PhoneChange("", "media", PhoneChange.Kind.RENAME, from = "Trip", to = "Archive/Trip", directory = true,
