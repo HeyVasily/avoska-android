@@ -725,6 +725,11 @@ class FilesViewModelTest {
         assertNull(viewModel.uiState.value.noPlayer)
         assertNull(viewModel.uiState.value.message)
 
+        // A share that found no app is not about playing the video.
+        viewModel.opened(OpenRequest(video, null, share = true), OpenResult.NO_APP)
+        assertEquals(FilesMessage.NoApp, withTimeout(TIMEOUT) { viewModel.uiState.first { it.message != null || it.noPlayer != null } }.message)
+        viewModel.messageShown()
+
         // An app package opens again once the user allowed installs in the system screen.
         val apk = OpenRequest(FileRef(DemoData.FOLDER_ID, "App.apk"), null, chooseApp = true)
         viewModel.opened(apk, OpenResult.INSTALL_NOT_ALLOWED)
@@ -981,6 +986,19 @@ class FilesViewModelTest {
         assertEquals(talk.entry.ref, request.ref)
         assertEquals(OpenTarget(java.io.File("/library/Conference talk.mp4"), "Conference talk.mp4"), request.target)
         collector.cancel()
+    }
+
+    @Test
+    fun shareHandsTheCopyOverAsItIsWithoutADownload() = runBlocking {
+        // An outdated copy: Share must not fetch the new version first.
+        val talk = row("Conference talk.mp4")
+        assertEquals(EntryState.Outdated, talk.entry.state)
+        val model = slowLookup(CompletableDeferred(Unit))
+        model.onMenuAction(talk, MenuAction.SHARE)
+        val request = withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }.open
+        val target = OpenTarget(java.io.File("/library/Conference talk.mp4"), "Conference talk.mp4")
+        assertEquals(OpenRequest(talk.entry.ref, target, share = true), request)
+        assertNull(engine.status.value.sync)
     }
 
     @Test

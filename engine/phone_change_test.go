@@ -1391,6 +1391,53 @@ func TestPhoneChangeSpecialNames(t *testing.T) {
 	assertRestored(t, g)
 }
 
+// Syncthing announces the files of a folder with a temporary name, but never the folder itself.
+// The phone lists it, deletes and moves its files, and deletes, renames and moves the folder; a
+// computer deletes what was announced, so the folder can stay behind, empty.
+func TestPhoneChangeFolderWithATemporaryName(t *testing.T) {
+	files := map[string][]byte{
+		"~syncthing~d/x.txt": randomData(1, 1000), "~syncthing~d/y.txt": randomData(2, 1000), "~syncthing~d/z.txt": randomData(3, 1000),
+		".syncthing.e/sub/y.txt": randomData(4, 1000), "photos/a.bin": randomData(5, 1000), "photos/~syncthing~s/c.bin": randomData(6, 1000),
+		"keep/k.txt": randomData(7, 1000),
+	}
+	g := newGroup(t, 2, files)
+	tree, err := bridge.GlobalTree(folderID, "", -1)
+	if err != nil {
+		t.Fatalf("the phone cannot list the folder: %v", err)
+	}
+	for _, name := range []string{"~syncthing~d", "x.txt", ".syncthing.e", "~syncthing~s", "c.bin", "k.txt"} {
+		if !strings.Contains(tree, `"name":"`+name+`"`) {
+			t.Errorf("the list lacks %s: %s", name, tree)
+		}
+	}
+	for name := range files {
+		g.hold(name)
+	}
+	before := snapshots(t, g)
+	for _, c := range []change{
+		{Kind: "delete", From: "~syncthing~d/x.txt"},
+		{Kind: "rename", From: "~syncthing~d/y.txt", To: "keep/y.txt"},
+		{Kind: "delete", From: "~syncthing~d", Directory: true, Files: []string{"z.txt"}},
+		{Kind: "rename", From: ".syncthing.e", To: "plain", Directory: true, Files: []string{"sub/y.txt"}, Dirs: []string{"sub"}},
+		{Kind: "rename", From: "photos", To: "moved", Directory: true, Files: []string{"a.bin", "~syncthing~s/c.bin"}, Dirs: []string{"~syncthing~s"}},
+	} {
+		if got := g.apply(c, stageAll); got != applied || len(g.last.KeptDirs) != 0 {
+			t.Fatalf("%+v: %s %+v", c, got, g.last)
+		}
+	}
+	g.waitSettled()
+	assertPeers(t, g, before, []string{"~syncthing~d/x.txt", "~syncthing~d/y.txt", "~syncthing~d/z.txt", ".syncthing.e/sub/y.txt", "photos/a.bin", "photos/~syncthing~s/c.bin"},
+		map[string][]byte{"keep/y.txt": files["~syncthing~d/y.txt"], "plain/sub/y.txt": files[".syncthing.e/sub/y.txt"],
+			"moved/a.bin": files["photos/a.bin"], "moved/~syncthing~s/c.bin": files["photos/~syncthing~s/c.bin"]})
+	for _, p := range g.peers {
+		if !isDir(p, "~syncthing~d") || !isDir(p, ".syncthing.e") || isDir(p, "photos") {
+			t.Errorf("%s: not exactly the folders that were announced are deleted", p.name)
+		}
+	}
+	assertRestored(t, g)
+	assertNoDirs(t, g.phone)
+}
+
 // Invalid changes fail at once and leave the folder as it was.
 func TestPhoneChangeRejectsInvalid(t *testing.T) {
 	g := newGroup(t, 1, map[string][]byte{"a.bin": randomData(1, 1000)})
@@ -1409,7 +1456,13 @@ func TestPhoneChangeRejectsInvalid(t *testing.T) {
 		"control character":             `{"kind":"new","to":"b\u0001.bin","source":"` + g.libPath("a.bin") + `"}`,
 		"trailing space in an old name": `{"kind":"delete","from":"a.bin ","source":"` + g.libPath("a.bin") + `"}`,
 		"leading space in a new name":   `{"kind":"new","to":" b.bin","source":"` + g.libPath("a.bin") + `"}`,
-		"source outside":                `{"kind":"new","to":"b.bin","source":"` + outside + `"}`,
+		"decomposed new name":           `{"kind":"new","to":"cafe\u0301.bin","source":"` + g.libPath("a.bin") + `"}`,
+		"rename to a decomposed name":   `{"kind":"rename","from":"a.bin","to":"cafe\u0301.bin","source":"` + g.libPath("a.bin") + `"}`,
+		"temporary new name":            `{"kind":"new","to":"d/~syncthing~b.bin","source":"` + g.libPath("a.bin") + `"}`,
+		"rename to a temporary name":    `{"kind":"rename","from":"a.bin","to":".syncthing.b.bin","source":"` + g.libPath("a.bin") + `"}`,
+		"folder to a temporary name": `{"kind":"rename","from":"d","to":"~syncthing~d","directory":true,"files":[{"name":"a.bin","source":"` +
+			g.libPath("a.bin") + `"}]}`,
+		"source outside": `{"kind":"new","to":"b.bin","source":"` + outside + `"}`,
 	} {
 		if _, err := bridge.StartChange(folderID, body); err == nil {
 			t.Errorf("%s: started", name)

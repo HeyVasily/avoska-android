@@ -6,7 +6,8 @@ name: Emulator
 # run; not on pull requests that change only docs or other checks.
 # The end-to-end job with a Syncthing peer runs weekly, twice a day when master has changed
 # since the last scheduled run, and on demand: `repeat` 4 KB runs and one 16 KB run, each as two
-# parallel jobs, one of them with the backup and restore scenarios.
+# parallel jobs, one of them with the backup and restore scenarios. The first run has a third job
+# that installs this build over the last release.
 # An emulator that does not boot gets its diagnostics kept and one more attempt (docs/ci.md).
 on:
   schedule:
@@ -280,7 +281,8 @@ jobs:
                      else "normal" end)
             }] + (if $n > 0 then [{
               run: "compat", target: "google_apis_ps16k", page_size: "16384", ram: "6144M", lane: "normal"
-            }] else [] end) | [.[] | . + {scenarios: ("main", "backup")}]')"
+            }] else [] end) | [.[] | . + {scenarios: ("main", "backup")}]
+              + [.[] | select(.run == 1) | . + {scenarios: "upgrade"}]')"
           printf 'runs=%s\n' "$matrix" >>"$GITHUB_OUTPUT"
 
   e2e:

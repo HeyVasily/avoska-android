@@ -181,7 +181,9 @@ fun FilesScreen(
         // Nothing suspends from here on, so the consumed state cannot cancel the open. Started from
         // the current activity, so Back in the other app returns here.
         viewModel.openConsumed()
-        viewModel.opened(request, FileOpener.open(activity ?: context, request.target, request.chooseApp))
+        val from = activity ?: context
+        val result = if (request.share) FileOpener.share(from, request.target) else FileOpener.open(from, request.target, request.chooseApp)
+        viewModel.opened(request, result)
     }
     val allowInstallsSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         viewModel.allowInstallsReturned(context.packageManager.canRequestPackageInstalls())

@@ -21,10 +21,15 @@ on:
       lane:
         type: string
         default: normal
-      # The part of the suite to run: "main", "backup" for the backup and restore scenarios, or "all".
+      # The part of the suite to run: "main", "backup" for the backup and restore scenarios, or
+      # "all" for both; "upgrade" installs this build over the last release.
       scenarios:
         type: string
         default: all
+      # Options of dev/walk.sh, which then runs instead of the end-to-end suite (exploratory.yml).
+      walk:
+        type: string
+        default: ''
       artifact:
         type: string
         required: true
@@ -40,11 +45,14 @@ jobs:
     env:
       E2E_LANE: ${{ inputs.lane }}
       E2E_SCENARIOS: ${{ inputs.scenarios }}
+      WALK: ${{ inputs.walk }}
       E2E_TIMEOUT_SCALE: ${{ inputs.lane == 'slow' && '1.5' || (inputs.lane == 'scaled' && '0.8' || '1') }}
       E2E_DELAY_SEED: ${{ inputs.lane == 'jitter' && github.run_id || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The upgrade scenario builds the last release tag.
+          fetch-depth: ${{ inputs.scenarios == 'upgrade' && '0' || '1' }}
           persist-credentials: false
       - name: Set up JDK
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -120,7 +128,7 @@ jobs:
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-1"; fi
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
             bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-1/adb-transport-boot.txt"
-            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash dev/e2e-emulator.sh ${{ inputs.screenshots && '--screenshots' || '' }}
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-1/boot-logcat.txt" ".build/emulator-memory/attempt-1" bash ${{ inputs.walk != '' && 'dev/walk.sh $WALK' || inputs.screenshots && 'dev/e2e-emulator.sh --screenshots' || 'dev/e2e-emulator.sh' }}
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
       - name: Check that the emulator booted
         id: boot
@@ -150,7 +158,7 @@ jobs:
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/emulator-attempts.sh ready-16kb "$RUNNER_TEMP/emulator-2"; fi
             bash dev/emulator-attempts.sh expect-page-size "$EXPECT_PAGE_SIZE"
             bash dev/emulator-attempts.sh capture-adb-transport ".build/emulator-memory/attempt-2/adb-transport-boot.txt"
-            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash dev/e2e-emulator.sh ${{ inputs.screenshots && '--screenshots' || '' }}
+            python3 -I dev/emulator-memory.py "$RUNNER_TEMP/emulator-2/boot-logcat.txt" ".build/emulator-memory/attempt-2" bash ${{ inputs.walk != '' && 'dev/walk.sh $WALK' || inputs.screenshots && 'dev/e2e-emulator.sh --screenshots' || 'dev/e2e-emulator.sh' }}
             if [ "$EXPECT_PAGE_SIZE" = 16384 ]; then bash dev/page-size-compat.sh check; fi
       - name: Check that the emulator booted on the second attempt
         id: boot2
@@ -164,7 +172,7 @@ jobs:
           SECOND_BOOTED: ${{ steps.boot2.outputs.booted }}
         run: bash dev/emulator-attempts.sh verdict 'The end-to-end test'
       - name: Record failures missing from the test result
-        if: failure()
+        if: failure() && inputs.walk == ''
         run: |
           mkdir -p .build/e2e
           if ! grep -q '^CHECK FAILED' .build/e2e/result.txt 2>/dev/null; then
@@ -187,6 +195,7 @@ jobs:
           name: ${{ inputs.artifact }}-${{ github.run_attempt }}
           path: |
             .build/e2e/
+            .build/explore/
             .build/screenshots/
             .build/emulator-memory/
             .build/emulator-boot/

@@ -52,10 +52,16 @@ import app.avoska.engine.Device
 import app.avoska.Setup
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
+import app.avoska.engine.Entry
+import app.avoska.engine.EntryState
+import app.avoska.engine.FileKind
+import app.avoska.engine.FileRef
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.MB
 import app.avoska.engine.PendingDevice
 import app.avoska.engine.computerName
+import app.avoska.ui.files.FileMenu
+import app.avoska.ui.files.FileRow
 import app.avoska.ui.files.FilesScreen
 import app.avoska.ui.files.FilesViewModel
 import app.avoska.ui.files.OfflineBanner
@@ -361,6 +367,28 @@ class LongLabelsTest {
         val midpoint = (viewport.left + viewport.right) / 2f
         assertTrue("$labelBounds starts in the right half of $viewport", labelBounds.left >= midpoint)
         assertTrue("$labelBounds ends inside $viewport", labelBounds.right <= viewport.right)
+    }
+
+    @Test
+    fun everyLineOfTheFileMenuIsInReachOnASmallScreenWithLargeText() {
+        val file = Entry(
+            ref = FileRef(DemoData.FOLDER_ID, "Films of the summer holidays by the sea.mp4"), kind = FileKind.VIDEO, sizeBytes = 900 * MB,
+            modifiedMillis = 0, keep = true, state = EntryState.OnDevice, localBytes = 900 * MB, hasLocalCopy = true,
+        )
+        val row = FileRow(file, changes = true)
+        show(width = 320.dp, height = 568.dp) {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                FileMenu(row, canDownload = true, onAction = {})
+            }
+        }
+        listOf(
+            R.string.action_open, R.string.action_open_with, R.string.action_share, R.string.action_save_to_downloads,
+            R.string.action_rename, R.string.action_move, R.string.action_delete, R.string.action_details,
+        ).forEach { action ->
+            val label = compose.activity.getString(action)
+            compose.onNodeWithText(label).performScrollTo()
+            visibleText(label)
+        }
     }
 
     private companion object {

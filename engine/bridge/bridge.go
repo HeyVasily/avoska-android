@@ -40,6 +40,9 @@ const closeTimeout = time.Second
 // guiUser is the GUI user force sets; see force.
 const guiUser = "avoska"
 
+// folderPoll is how often a start looks whether Syncthing has its folders.
+const folderPoll = 2 * time.Millisecond
+
 const apiListenAddr = "127.0.0.1:0"
 
 var (
@@ -77,7 +80,8 @@ func init() {
 var ErrRunning = errors.New("syncthing is already running")
 
 // Start runs Syncthing with its config, keys and database in home and returns
-// once the REST API listens. networkJSON configures listeners and servers.
+// once the REST API listens and every folder that is not paused takes calls.
+// networkJSON configures listeners and servers.
 func Start(home, networkJSON, deviceName string) (err error) {
 	defer recoverTo(&err)
 	mu.Lock()
@@ -274,7 +278,36 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 	if err := r.startAPI(); err != nil {
 		return nil, err
 	}
+	if err := r.waitForFolders(); err != nil {
+		r.stop()
+		return nil, err
+	}
 	return r, nil
+}
+
+// waitForFolders waits until Syncthing has added every folder that is not
+// paused, or has ended. It adds them on a goroutine of its own, which may not
+// have run yet when the API listens, and has no signal for it. Until then a
+// change or a download fails, since Syncthing does not know the folder.
+func (r *running) waitForFolders() error {
+	ended := make(chan struct{})
+	go func() {
+		r.app.Wait()
+		close(ended)
+	}()
+	for _, f := range r.cfg.FolderList() {
+		for !f.Paused {
+			if _, _, err := r.app.Internals.Ignores(f.ID); err == nil {
+				break // the only error is an unknown folder
+			}
+			select {
+			case <-ended:
+				return errors.Join(errors.New("Syncthing ended before it had its folders"), r.app.Error())
+			case <-time.After(folderPoll):
+			}
+		}
+	}
+	return nil
 }
 
 // force writes the settings every start needs and saves them to config.xml.

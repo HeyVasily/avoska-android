@@ -1814,6 +1814,14 @@ internal class RestSyncEngine(
             catalogueLock.withLock {
                 var current = checkNotNull(changes.get(change.id)) { "The change was cancelled" }
                 check(current.state == PhoneChange.State.QUEUED && current.folderId !in selection.folderRemovals())
+                if (PhoneChanges.unsendable(current)) {
+                    // An attempt of release 0.8.0 can have deleted the old name on the computers. The phone's
+                    // copy is then the only one, so it goes under a conflict name; otherwise the user cancels.
+                    if (!current.attempted || !deletedEverywhere(current)) throw UnsendableChange()
+                    val name = PhoneChanges.conflictName(checkNotNull(current.from), wallClock(), live.value.deviceId.take(7))
+                    check(changes.update(current.id) { it.copy(to = name) }) { "Could not rename the change" }
+                    current = current.copy(to = name)
+                }
                 // Each file's content: the outbox copy of a new file, otherwise the library copy.
                 val sources = current.moves.map { (from) -> catalogue.localPath(FileRef(current.folderId, from)) }
                     .ifEmpty { listOf(changes.outboxFile(current.id)) }
@@ -1848,7 +1856,7 @@ internal class RestSyncEngine(
     override val phoneChanges: StateFlow<List<PhoneChange>> get() = changes.changes
 
     override fun renameFile(folderId: String, from: String, to: String): ChangeRefusal? =
-        queueChange(PhoneChange("", folderId, PhoneChange.Kind.RENAME, from = from, to = to))
+        queueChange(PhoneChange("", folderId, PhoneChange.Kind.RENAME, from = from, to = PhoneChanges.composed(to)))
 
     override fun deleteEverywhere(folderId: String, path: String): ChangeRefusal? =
         queueChange(PhoneChange("", folderId, PhoneChange.Kind.DELETE, from = path))
@@ -1856,7 +1864,9 @@ internal class RestSyncEngine(
     private val copyProgress = MutableStateFlow<Map<String, CopyProgress>>(emptyMap())
     override val copies: StateFlow<Map<String, CopyProgress>> get() = copyProgress
 
-    override fun newFileRefusal(folderId: String, path: String): ChangeRefusal? {
+    override fun newFileRefusal(folderId: String, path: String): ChangeRefusal? = refusal(folderId, PhoneChanges.composed(path))
+
+    private fun refusal(folderId: String, path: String): ChangeRefusal? {
         if (!visibleFolder(folderId) || offline.value || !changesAllowed(folderId)) return ChangeRefusal.UNAVAILABLE
         PhoneChanges.destinationProblem(path)?.let { return it }
         if (nameTaken(folderId, path, except = null)) return ChangeRefusal.NAME_TAKEN
@@ -1871,7 +1881,7 @@ internal class RestSyncEngine(
         val queued = catalogueLock.withLock {
             val folded = files.map { PhoneChanges.foldCase(it.path) }
             val refusals = files.mapIndexed { i, file ->
-                newFileRefusal(folderId, file.path)
+                refusal(folderId, file.path)
                     ?: ChangeRefusal.NAME_TAKEN.takeIf { folded.indexOf(folded[i]) != i }
             }.toMutableList()
             val known = files.sumOf { it.size ?: 0L }
@@ -2042,6 +2052,9 @@ internal class RestSyncEngine(
             fromKept && toFree
         }
     }
+
+    private fun deletedEverywhere(entry: PhoneChange): Boolean =
+        entry.kind == PhoneChange.Kind.RENAME && process.globalFiles(entry.folderId, entry.moves.map { it.first }).any { it.state == IndexState.DELETED }
 
     override val selectionLost: StateFlow<Boolean> get() = selection.lost
 

@@ -59,8 +59,11 @@ def stored_keys(status, raw):
 
 
 def repeated_errors(stream):
-    """The app's own warnings and errors that a device log holds more than twice, whatever their numbers."""
-    lines = re.findall(r"^ *[0-9.]+ +[0-9]+ +[0-9]+ (?:[WEF] Avoska\w* *: .*|I AvoskaDiag *: Error during .*)$", stream, re.MULTILINE)
+    """The app's own warnings and errors that a device log holds more than twice, whatever their numbers.
+
+    The frames of a stack trace, which start with a tab, are part of the error above them.
+    """
+    lines = re.findall(r"^ *[0-9.]+ +[0-9]+ +[0-9]+ (?:[WEF] Avoska\w* *: (?!\t).*|I AvoskaDiag *: Error during .*)$", stream, re.MULTILINE)
     counts = Counter(re.sub(r"[0-9]+", "#", line.split(maxsplit=3)[3].rstrip()) for line in lines)
     return [line for line, count in counts.items() if count > 2]
 

@@ -18,6 +18,7 @@ The demo scenes show the app on the emulator in light and dark themes. They run 
 | Files, syncing, on a 320 dp screen with text at twice its size | `files-syncing-small-light.png` | `files-syncing-small-dark.png` | none |
 | Files, syncing with the time left | `files-syncing-light.png` | `files-syncing-dark.png` | `files.html` |
 | File menu, file on the phone | `files-menu-light.png` | `files-menu-dark.png` | `files-states.html` |
+| The same on a 320 dp screen with text at twice its size | `files-menu-small-light.png` | `files-menu-small-dark.png` | none |
 | Search with results from every folder | `files-search-light.png` | `files-search-dark.png` | none |
 | Search from the folder list | `folders-search-light.png` | `folders-search-dark.png` | none |
 | Sort menu | `files-sort-menu-light.png` | `files-sort-menu-dark.png` | none |

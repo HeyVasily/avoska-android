@@ -106,12 +106,13 @@ If Syncthing could not start, the sheet offers Retry. It also offers Discovery a
 - File states: not selected, selected and waiting for sync, downloading, on device, update available.
 - The bottom bar shows "Turn on what you want on this phone. It downloads by itself." when the selection and local library are empty. While bytes remain to download it shows the pending size. When the selected files are on the phone it says "Everything is on the device". The second line shows free space when Sync is available and can show why Sync is blocked when a network restriction applies.
 - An empty All files tab distinguishes a first index wait, Offline mode, a missing folder connection, an unavailable list and a removed folder. A successful empty browse shows "This folder is empty" after an index arrives or after about 30 seconds with a connected folder peer.
-- Each row has a menu: Download now (flow 6), Open, Open with, Save to Downloads, Rename…, Move…, Delete…, Details. Only the actions that apply to the file's state are shown. The switch removes a copy from the device (flow 4).
+- Each row has a menu: Download now (flow 6), Open, Open with, Share…, Save to Downloads, Rename…, Move…, Delete…, Details. Only the actions that apply to the file's state are shown. The switch removes a copy from the device (flow 4).
 - Changes from the phone, for a file on the phone in its current version (not one with an update available, which the computers would refuse) in a folder that takes them (a trusted computer shares it), with a name that has no control characters and no spaces at its ends, and for a folder whose every file is such a file (its row is On device):
   - Delete… asks "Delete “name”?" and says that the file, or the folder and everything in it, is deleted from this phone and from the computers; Delete queues the delete for every device.
   - Rename… asks for a new name in the same directory; Move… shows the folder's directories, with Up one level, and Move here; a folder cannot move into itself. A name a computer cannot create, or one taken in the destination ignoring case, is refused in the dialog and nothing is overwritten.
   - Each change is sent by the next Sync (flow 5) or automatic sync, before any download. Until a computer has it, the file stays on the phone and its row stays as it is with the change and its state under the name and a greyed switch; its menu offers Cancel deletion, Cancel rename or Cancel move in place of the changes; the On device group's Remove says it waits for a computer; a folder's files likewise, and their cancel cancels the folder's change. A line under the tabs counts every waiting change and opens Pending changes, which lists each with its folder, state and Cancel. A change once confirmed is applied to the phone too: the file or folder is renamed or moved with its selection, or deleted. A folder change that finds something new in the folder on a computer is dropped, and the event log says so.
   - When the queue of changes cannot be read, Files says so and offers Reset changes, which asks first: the changes no computer has are dropped, and files added on the phone stay in the app. Until then nothing is removed from the phone.
+- Share… sends a file on the device to another app, such as a messenger or mail (flow 8a).
 - Save to Downloads copies a file on the device to Download/Avoska in the phone's shared storage, where a file manager can open it, for example to install an APK. The copy is the user's own: sync does not track it, and the file in Avoska stays as it is. A name already taken gets a number, such as "Notes (1).pdf". A message says "Saved to Downloads/Avoska", or that the file could not be saved.
 - Selection changes are saved at once. Newly selected files download by themselves on a network the levels allow (flow 5a); Download now in the bar starts them at once.
 
@@ -209,6 +210,14 @@ The notification does not promise a time: a run is not started or made longer to
 - Subtitle files next to a video with the same base name show in the built-in player: the one in the phone's language, or else the first. The subtitles button switches between them or turns them off. They are also passed to an external player. VLC 3.7.2 does not show them.
 - A file not on the device: tap downloads it and then opens it (flow 6).
 - An outdated file on the device opens as is.
+
+### 8a. Sharing a file
+
+- Share… in the menu of a file on the device opens Android's share sheet, which hands the file to the chosen app with its name and type. One file at a time; a folder has no Share….
+- The other app gets the file as with Open with: through the same `FileProvider`, with read access to this file only. Subtitles next to a video are not sent with it.
+- The share sheet does not offer Avoska itself (flow 6a).
+- An outdated file is sent as it is, without a download. An app package is sent without the permission to install apps.
+- If the copy is gone when Share… is tapped, the app says "This file is no longer on the device". An app that has the file open reads that version to its end when Avoska replaces or removes the copy; one that opens it later gets the new version, or an error when there is none.
 
 ### 9. Settings
 

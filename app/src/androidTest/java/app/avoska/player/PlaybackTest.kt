@@ -453,7 +453,8 @@ class PlaybackTest {
         waitUntil("the player shows the video paused where it was", 30_000) {
             player { it.playbackState == Player.STATE_READY && !it.playWhenReady && abs(it.currentPosition - paused) < 1_000 }
         }
-        assertNull("no bar while the player is open", container.backgroundVideo.value)
+        // The screen has its player a moment before the service knows of the screen.
+        waitUntil("no bar while the player is open", 30_000) { container.backgroundVideo.value == null }
         player { it.play() }
         waitUntil("the picture is back", 30_000) { sessionState() == "PLAYING" && showsPicture() }
 
@@ -476,7 +477,7 @@ class PlaybackTest {
         opened { playbackNotification().contentIntent.send() }
         waitUntil("the player shows the video", 30_000) { sessionState() == "PLAYING" && showsPicture() }
         assertTrue("it plays on where it was", player { it.currentPosition } >= 60_000)
-        assertNull("no bar while the player is open", container.backgroundVideo.value)
+        waitUntil("no bar while the player is open", 30_000) { container.backgroundVideo.value == null }
     }
 
     @Test

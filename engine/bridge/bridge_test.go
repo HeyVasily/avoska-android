@@ -13,11 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/syncthing/syncthing/lib/config"
 	"github.com/syncthing/syncthing/lib/events"
+	stfs "github.com/syncthing/syncthing/lib/fs"
 	"github.com/syncthing/syncthing/lib/protocol"
 	"github.com/syncthing/syncthing/lib/syncthing"
 )
@@ -202,7 +204,9 @@ func TestStartStop(t *testing.T) {
 			t.Fatalf("cycle %d: running=%v id=%q", cycle, Running(), DeviceID())
 		}
 		addr := APIAddress()
-		t.Logf("cycle %d: start to REST %v", cycle, time.Since(t0))
+		if testing.Verbose() {
+			t.Logf("cycle %d: start to REST %v", cycle, time.Since(t0))
+		}
 
 		t0 = time.Now()
 		if err := Stop(); err != nil {
@@ -218,6 +222,90 @@ func TestStartStop(t *testing.T) {
 			t.Fatalf("cycle %d: stop took %v", cycle, d)
 		}
 	}
+}
+
+// Syncthing adds the folders of its config on a goroutine of its own, which
+// can run after its REST API listens. Start waits for them: a change or a
+// download right after it would otherwise fail for a folder that exists.
+func TestStartWaitsForFolders(t *testing.T) {
+	base := t.TempDir()
+	home, library := filepath.Join(base, "engine"), filepath.Join(base, "library")
+	for _, dir := range []string{home, library, filepath.Join(base, "folder", ".stfolder")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := filepath.Join(library, "a.bin")
+	for path, data := range map[string]string{source: "a", filepath.Join(base, "folder", ".stignore"): "*\n"} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cert, err := syncthing.GenerateCertificate(filepath.Join(home, "cert.pem"), filepath.Join(home, "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	myID := protocol.NewDeviceID(cert.Certificate[0])
+	cfg := config.New(myID)
+	cfg.Options.LocalAnnEnabled = false
+	// Syncthing takes the folders by ID and looks for the paused one's
+	// directory first, which holds it before it adds the other.
+	const heldType = "held"
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	stfs.RegisterFilesystemType(heldType, func(root string, _ ...stfs.Option) (stfs.Filesystem, error) {
+		return heldFilesystem{stfs.NewFilesystem(stfs.FilesystemTypeBasic, root), func() {
+			once.Do(func() { close(held) })
+			<-release
+		}}, nil
+	})
+	paused := cfg.Defaults.Folder.Copy()
+	paused.ID, paused.Path, paused.Paused, paused.FilesystemType = "a-paused", filepath.Join(base, "paused"), true, heldType
+	cfg.SetFolder(paused)
+	f := cfg.Defaults.Folder.Copy()
+	f.ID, f.Path, f.Type = "media", filepath.Join(base, "folder"), config.FolderTypeReceiveOnly
+	cfg.SetFolder(f)
+	if err := config.Wrap(filepath.Join(home, "config.xml"), cfg, myID, events.NoopLogger).Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan error, 1)
+	go func() { started <- Start(home, testNetwork, "") }()
+	t.Cleanup(func() { _ = Stop() })
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo) // before Stop, which waits for Syncthing
+	<-held
+	// A Start that does not wait returns while the folders are held. One that
+	// waits never does, however long this is.
+	select {
+	case err = <-started:
+		t.Error("Start returned before Syncthing had its folders")
+	case <-time.After(2 * time.Second):
+		letGo()
+		err = <-started
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := instance.app.Internals.BlockAvailability("media", protocol.FileInfo{Name: "a.bin"}, protocol.BlockInfo{}); err != nil {
+		t.Errorf("a download's first look for computers: %v", err)
+	}
+	if _, err := StartChange("media", `{"id":"1","kind":"delete","from":"a.bin","source":"`+source+`"}`); err != nil {
+		t.Errorf("a change: %v", err)
+	}
+}
+
+// heldFilesystem calls hold before it looks at the folder's directory.
+type heldFilesystem struct {
+	stfs.Filesystem
+	hold func()
+}
+
+func (f heldFilesystem) Stat(name string) (stfs.FileInfo, error) {
+	if name == "." {
+		f.hold()
+	}
+	return f.Filesystem.Stat(name)
 }
 
 // TestRESTNeedsKey: another app on the phone can reach 127.0.0.1, so a
@@ -249,7 +337,9 @@ func TestRESTNeedsKey(t *testing.T) {
 			csrfHeader, csrfToken = "X-"+c.Name, c.Value
 		}
 	}
-	t.Logf("GET /: %s, CSRF cookie: %v", resp.Status, csrfToken != "")
+	if testing.Verbose() {
+		t.Logf("GET /: %s, CSRF cookie: %v", resp.Status, csrfToken != "")
+	}
 
 	for _, withCSRF := range []bool{false, true} {
 		for _, m := range []struct{ method, path, body string }{

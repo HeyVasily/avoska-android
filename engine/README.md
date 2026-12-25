@@ -10,7 +10,9 @@ Syncthing behaviour on Linux with local peers. Findings are in
 The bridge runs one Syncthing instance per process. `Start(home, networkJSON)`
 forces a fresh loopback REST address and API key, enables GUI authentication,
 turns off usage and crash reporting and upgrades, and sets the protocol close
-timeout to one second. Every folder gets no watcher, no periodic rescans,
+timeout to one second. It returns once the REST API listens and Syncthing has
+added every folder that is not paused, so a change or a download can follow at
+once. Every folder gets no watcher, no periodic rescans,
 `ignorePerms` and no conflict copies. With a change journal in the home,
 `Start` first recovers the folder (see Changes from the phone); a journal it
 cannot read fails the start. `Start` also deletes what an `InstallIdentity`

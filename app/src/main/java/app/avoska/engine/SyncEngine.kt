@@ -496,7 +496,9 @@ private val READABLE: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateF
  * [discard] is called once the copy has ended or will not run, so a stream opened in advance is
  * closed.
  */
-class NewFile(val path: String, val size: Long?, val discard: () -> Unit = {}, val open: () -> java.io.InputStream)
+class NewFile(path: String, val size: Long?, val discard: () -> Unit = {}, val open: () -> java.io.InputStream) {
+    val path = PhoneChanges.composed(path)
+}
 
 sealed interface AddFilesResult {
     /** The change ID of each file, in order. */
