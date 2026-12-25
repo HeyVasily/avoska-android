@@ -34,6 +34,12 @@ import (
 // deleteRetention is what cmd/syncthing passes by default (15 months).
 const deleteRetention = 10920 * time.Hour
 
+// maintenanceInterval is how often Syncthing removes what changed and deleted
+// files leave in its database, which otherwise only grows. It blocks the index
+// for up to half a minute with 200,000 files, so not every 8 hours as
+// cmd/syncthing does; overdue, it starts a minute into a session.
+const maintenanceInterval = 7 * 24 * time.Hour
+
 // closeTimeout replaces protocol.CloseTimeout (10 s): a stop right after a
 // new connection otherwise waits that long (engine-host-findings.md, e).
 const closeTimeout = time.Second
@@ -277,7 +283,7 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		return nil, fmt.Errorf("database: %w", err)
 	}
 	r.gate = &gatedConfig{Wrapper: cfg}
-	app, err := syncthing.New(r.gate, sdb, evLogger, cert, syncthing.Options{NoUpgrade: true})
+	app, err := syncthing.New(r.gate, sdb, evLogger, cert, syncthing.Options{NoUpgrade: true, DBMaintenanceInterval: maintenanceInterval})
 	if err != nil {
 		sdb.Close()
 		r.shutdown()

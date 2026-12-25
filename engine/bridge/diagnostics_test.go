@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/syncthing/syncthing/lib/syncthing"
 )
 
 // TestCrashOutput: a panic from PanicForTest ends the process, and its trace
@@ -49,6 +52,40 @@ func TestCrashOutput(t *testing.T) {
 	}
 	if bytes.Contains(trace, []byte("an older crash")) {
 		t.Fatalf("crash output kept the older content:\n%s", trace)
+	}
+}
+
+// TestDatabaseMaintenance: a session runs Syncthing's maintenance once the
+// interval since the last one has passed, and not before.
+func TestDatabaseMaintenance(t *testing.T) {
+	home := t.TempDir()
+	t.Cleanup(func() { _ = Stop() })
+	if err := Start(home, testNetwork, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := Stop(); err != nil {
+		t.Fatal(err)
+	}
+	due := time.Now().Add(5 * time.Second)
+	last, err := due.Add(-7 * 24 * time.Hour).MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdb, err := syncthing.OpenDatabase(filepath.Join(home, databaseDir), deleteRetention)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(sdb.PutKV("dbsvc/lastMaint", last), sdb.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := Start(home, testNetwork, ""); err != nil {
+		t.Fatal(err)
+	}
+	for instance.app.LastMaintenanceTime().Before(due) {
+		if time.Since(due) > 30*time.Second {
+			t.Fatalf("no maintenance 30 s after it was due; the last one: %v", instance.app.LastMaintenanceTime())
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

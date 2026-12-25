@@ -44,8 +44,6 @@ const (
 	helperHomeEnv   = "ENGINE_HELPER_HOME"
 	deleteRetention = 10920 * time.Hour // what cmd/syncthing passes by default
 	waitTimeout     = 90 * time.Second
-	// Set for a helper that starts the database's maintenance and says so in a file.
-	helperMaintainEnv = "ENGINE_HELPER_MAINTAIN"
 )
 
 func TestMain(m *testing.M) {
@@ -73,12 +71,6 @@ func runHelper(home string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "helper start:", err)
 		return 1
-	}
-	if os.Getenv(helperMaintainEnv) != "" {
-		_ = e.app.StartMaintenance()
-		if err := os.WriteFile(filepath.Join(home, "maintenance-started"), nil, 0o600); err != nil {
-			fmt.Fprintln(os.Stderr, "maintenance:", err)
-		}
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)

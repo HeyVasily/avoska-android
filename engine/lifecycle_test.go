@@ -3,7 +3,9 @@
 package engine
 
 import (
+	"database/sql"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HeyVasily/avoska-android/engine/bridge"
 	"github.com/syncthing/syncthing/lib/protocol"
 )
 
@@ -147,6 +150,57 @@ func TestStopRightAfterConnect(t *testing.T) {
 	if settled > 2*time.Second || short > 3*time.Second {
 		t.Errorf("stop too slow: settled %v, short timeout %v", settled, short)
 	}
+}
+
+// TestStopDuringMaintenance: a stop ends the database's maintenance, and the
+// next session gets a computer's changes. The app stops by the same call.
+func TestStopDuringMaintenance(t *testing.T) {
+	p := newPair(t, pairOpts{files: map[string][]byte{"a": []byte("a")}})
+	databases, err := filepath.Glob(filepath.Join(p.phone.home, "index-v2", "folder*.db"))
+	if err != nil || len(databases) != 1 {
+		t.Fatal(databases, err)
+	}
+	db, err := sql.Open(sql.Drivers()[0], "file:"+databases[0]+"?_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Maintenance cleans a folder only after Syncthing recorded what the phone ignores there.
+	waitFor(t, waitTimeout, "the phone's own entries", func() bool {
+		var own bool
+		err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM files WHERE remote_sequence IS NULL)").Scan(&own)
+		return err == nil && own
+	})
+	// Holds the maintenance in its first write until Syncthing is stopping.
+	lock, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	maintained := p.phone.emb.app.StartMaintenance()
+	stopped := make(chan struct{})
+	go func() {
+		p.phone.stop()
+		close(stopped)
+	}()
+	waitFor(t, waitTimeout, "the API ends", func() bool { return p.phone.do("GET", "/rest/system/ping", nil, nil) != nil })
+	if err := lock.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	<-stopped
+	select {
+	case err := <-maintained:
+		if err == nil {
+			t.Fatal("the maintenance finished before the stop")
+		}
+	default:
+		t.Fatal("the maintenance did not start")
+	}
+	if _, err := bridge.CheckDatabase(p.phone.home); err != nil {
+		t.Fatal(err)
+	}
+	p.phone.startBridge()
+	p.peerUpdate(map[string][]byte{"b": []byte("b")})
+	p.waitIndex()
 }
 
 // setCloseTimeout sets protocol.CloseTimeout and returns a restore func.
