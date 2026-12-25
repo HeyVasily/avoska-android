@@ -57,6 +57,10 @@ internal object EngineProbeMeasure {
     @Volatile private var reading: Read? = null
     @Volatile private var heapPeak = 0L
     private val reads = ArrayList<Read>()
+    /** Times a folder was brought up to date without reading its list. */
+    private val passes = ArrayList<Read>()
+    private var published = 0
+    private var publishedUnfetched = 0
     private val writes = ArrayList<Timed>()
     private val stalls = ArrayList<Timed>()
     private val lists = ArrayList<Timed>()
@@ -131,9 +135,7 @@ internal object EngineProbeMeasure {
     private fun <T> keep(list: ArrayList<T>, item: T) = synchronized(lock) { if (list.size < KEPT) list += item }
 
     fun readStarted() {
-        if (!on) return
-        reading = Read(now(), heap())
-        Log.i(TAG, "read start at=${reading?.start}")
+        if (on) reading = Read(now(), heap())
     }
 
     fun treeRead(entries: Int) {
@@ -147,8 +149,15 @@ internal object EngineProbeMeasure {
         val read = reading ?: return
         read.end = now()
         reading = null
+        if (read.tree == 0L) return keep(passes, read)
         keep(reads, read)
         Log.i(TAG, "read end at=${read.end} ms=${read.end - read.start} entries=${read.entries} peak=${read.peak}")
+    }
+
+    /** A file was recorded; [fetched] blocks came from a computer for it. */
+    fun published(fetched: Int) = synchronized(lock) {
+        published++
+        if (fetched == 0) publishedUnfetched++
     }
 
     fun catalogueWritten(file: File, startNanos: Long) {
@@ -194,8 +203,10 @@ internal object EngineProbeMeasure {
                 }
             }
             put("reading", reading != null)
-            putJsonArray("reads") {
-                for (r in reads) addJsonObject {
+            put("published", published)
+            put("publishedUnfetched", publishedUnfetched)
+            for ((name, items) in listOf("reads" to reads, "passes" to passes)) putJsonArray(name) {
+                for (r in items) addJsonObject {
                     put("start", r.start)
                     put("tree", r.tree)
                     put("end", r.end)
@@ -211,7 +222,7 @@ internal object EngineProbeMeasure {
         }
         if (reset) {
             heapPeak = heap()
-            listOf(reads, writes, stalls, lists).forEach { it.clear() }
+            listOf(reads, passes, writes, stalls, lists).forEach { it.clear() }
             busy.clear()
         }
         answer

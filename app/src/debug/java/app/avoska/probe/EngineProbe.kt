@@ -137,6 +137,7 @@ internal class EngineProbe(
             lastFetched = fetched
         }
         log("$PUBLISHED_LINE $name")
+        EngineProbeMeasure.published(fetched)
     }
 
     override fun folderReadStarted() = EngineProbeMeasure.readStarted()

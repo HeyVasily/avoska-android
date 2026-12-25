@@ -6,7 +6,7 @@ docs/ci.md, "Large folders". It judges nothing: a crash of the app is a result, 
 The phone pairs with a stock Syncthing on the host (dev/resilience/peer.py), which holds N files. The
 phases, each repeated where it can be: start without a folder, first exchange of the index, start with
 the index, one folder read in steps, a selection, a download of M small files, start with their
-catalogue, leaving the app. Results: result.json (every reading), summary.md.
+catalogue, leaving the app, a kill in the middle of a download. Results: result.json (every reading), summary.md.
 """
 
 import argparse
@@ -34,7 +34,7 @@ SMALL = "Notes"  # the directory that the download phase selects
 MB = 1024 * 1024
 STARTS = 5
 READS = 5
-QUIET = 6  # seconds without a folder read that end a phase
+QUIET = 6  # seconds in which the app brings no folder up to date that end a phase
 MAX_CRASHES = 3  # in one phase, or in one start
 
 
@@ -188,8 +188,14 @@ class Measurement:
 
     @staticmethod
     def quiet(snapshot):
-        reads = snapshot["reads"]
-        return bool(reads) and not snapshot["reading"] and snapshot["at"] - reads[-1]["end"] > QUIET * 1000
+        ends = [r["end"] for r in snapshot["reads"] + snapshot["passes"]]
+        return bool(ends) and not snapshot["reading"] and snapshot["at"] - max(ends) > QUIET * 1000
+
+    @staticmethod
+    def engine_start():
+        """How long the app's last start of Syncthing took, in ms: the bridge's call, until every folder can be read."""
+        found = re.findall(r"Syncthing started: .* (\d+) ms", shell("logcat -d -s AvoskaEngine:I") or "")
+        return int(found[-1]) if found else None
 
     # ------------------------------------------------------------------ phases
     def starts(self, name, entries, count=STARTS):
@@ -199,15 +205,15 @@ class Measurement:
             self.stop_app()
             total, _ = self.open()
             if entries:
-                ended = self.follow(name, 900, lambda s: self.quiet(s) and s["reads"][-1]["entries"] >= entries)
+                ended = self.follow(name, 900, lambda s: self.quiet(s) and s["reads"] and s["reads"][-1]["entries"] >= entries)
             else:
                 time.sleep(8)
                 ended = {"last": self.snapshot(), "crashed": [], "end": "done"}
             snapshot = ended["last"]
             shown = [e["at"] for e in snapshot["lists"] if e["rows"] >= self.roots] if snapshot and entries else []
-            found.append({"first_frame": total, "shown": shown[0] if shown else None, "end": ended["end"],
+            found.append({"first_frame": total, "shown": shown[0] if shown else None, "end": ended["end"], "engine": self.engine_start(),
                           "crashed": ended["crashed"], "snapshot": snapshot})
-            self.log(f"{name} {n + 1}: first frame {total} ms, list {shown[:1]} ms, {ended['end']}, "
+            self.log(f"{name} {n + 1}: first frame {total} ms, engine {found[-1]['engine']} ms, list {shown[:1]} ms, {ended['end']}, "
                      f"reads {[r['end'] - r['start'] for r in snapshot['reads']] if snapshot else None}, "
                      f"stalls {sorted((s['ms'] for s in snapshot['stalls']), reverse=True)[:3] if snapshot else None}")
             if ended["end"] == "crashed":
@@ -232,7 +238,7 @@ class Measurement:
                 if got >= sequence:
                     seen["at"] = round(now - start, 1)
                     self.log(f"the phone has the index after {seen['at']} s")
-            return seen["at"] is not None and self.quiet(snapshot) and snapshot["reads"][-1]["entries"] >= self.args.files
+            return seen["at"] is not None and self.quiet(snapshot) and snapshot["reads"] and snapshot["reads"][-1]["entries"] >= self.args.files
         ended = self.follow("exchange", self.args.exchange_limit, complete)
         ended["index_seconds"] = seen["at"]
         ended["database"] = self.database()
@@ -258,7 +264,7 @@ class Measurement:
         self.save()
 
     def toggles(self):
-        """Turning one file on, until its folder read ended."""
+        """Turning one file on, until the folder is up to date."""
         found = []
         for path, _ in names(self.args.files, self.args.download)[-3:]:
             self.snapshot(reset=True)
@@ -317,6 +323,37 @@ class Measurement:
         self.log(f"leaving: {[f['seconds'] for f in found]} s")
         self.save()
 
+    def library(self):
+        """(files of the download in the library, their rows in the catalogue on disk)."""
+        files = shell(device.app_shell("find files/library -name '*meeting summary.md' | wc -l"))
+        rows = shell(device.app_shell("grep -o 'meeting summary.md' files/catalogue.json | wc -l"))
+        return int((files or "0").strip() or 0), int((rows or "0").strip() or 0)
+
+    def kill(self):
+        """A kill in the middle of a download: files finished without a row in the catalogue are found
+        again by the next run, without a new download."""
+        run, count = self.run, self.args.download
+        run.command("deselect", folder=FOLDER, path=SMALL)
+        run.wait(300, "the first download is removed", lambda: (self.library()[0] == 0, "files left"))
+        run.command("select", folder=FOLDER, path=SMALL)
+        run.command("sync")
+        run.wait(600, "half of the files are there again", lambda: (self.library()[0] >= count // 2, "fewer files"))
+        self.stop_app()
+        files, rows = self.library()
+        self.open()
+        run.command("sync")
+
+        def finished(snapshot):
+            idle = (device.probe_snapshot(device.PROBE_STATE) or {}).get("transfer", {}).get("phase") == "IDLE"
+            return idle and self.quiet(snapshot) and self.library()[1] >= count
+        ended = self.follow("kill", self.args.download_limit, finished, every=3)
+        last = ended["last"] or {}
+        self.result["phases"]["kill"] = {
+            "files": files, "rows": rows, "end": ended["end"], "after": self.library(),
+            "recorded": last.get("published"), "unfetched": last.get("publishedUnfetched")}
+        self.log(f"kill: {self.result['phases']['kill']}")
+        self.save()
+
     def play(self):
         run, args = self.run, self.args
         self.roots = len({path.split("/")[0] for path, _ in names(args.files, args.download)})
@@ -346,6 +383,7 @@ class Measurement:
         self.download()
         self.leaves()
         self.starts("start_catalogue", args.files)
+        self.kill()
 
     # ------------------------------------------------------------------ summary
     def summary(self):
@@ -367,6 +405,7 @@ class Measurement:
                 row(f"Start {label}: list shown, ms", spread([f["shown"] for f in found]))
                 row(f"Start {label}: reads", of(snapshots, lambda s: len(s["reads"])))
                 row(f"Start {label}: one read, ms", spread([x["end"] - x["start"] for s in snapshots if s for x in s["reads"]]))
+                row(f"Start {label}: start of Syncthing, ms", spread([f.get("engine") for f in found]))
             row(f"Start {label}: longest stall, ms", of(snapshots, lambda s: max([x["ms"] for x in s["stalls"]], default=0)))
             row(f"Start {label}: peak heap, MiB", of(snapshots, lambda s: s["heap"]["peak"] / MB))
         if exchange := phases.get("exchange"):
@@ -375,12 +414,18 @@ class Measurement:
             row("First exchange: index complete, s", exchange["index_seconds"])
             row("First exchange: until quiet, s", exchange["seconds"])
             row("First exchange: reads", sum(len(s["reads"]) for s in all_of))
+            busy = sum(x["end"] - x["start"] for s in all_of for x in s["reads"] + s["passes"])
+            row("First exchange: time bringing the folder up to date", f"{busy / 10 / exchange['seconds']:.0f}%")
             row("First exchange: longest stall, ms", max([x["ms"] for s in all_of for x in s["stalls"]], default=0))
             row("First exchange: peak heap, MiB", f"{max([s['heap']['peak'] for s in all_of], default=0) / MB:.0f} of {max([s['heap']['max'] for s in all_of], default=0) / MB:.0f}")
             row("First exchange: database, MiB", f"{sum(exchange['database'].values()) / MB:.0f}")
-        for step in ("bridge", "parse", "flatten", "names"):
+        for step in ("bridge", "pages", "names", "unchanged"):
             row(f"One read, {step}, ms", spread([f.get(step) for f in phases.get("read") or [] if f]))
-        for step in ("bridge", "parse", "flatten", "names"):
+        if toggled := [t["snapshot"] for t in phases.get("toggle") or []]:
+            row("A selection: reads", of(toggled, lambda s: len(s["reads"])))
+            row("A selection: up to date after, ms", of(toggled, lambda s: max((x["end"] for x in s["reads"] + s["passes"]), default=0) -
+                                                        min((x["start"] for x in s["reads"] + s["passes"]), default=0)))
+        for step in ("bridge", "pages", "names", "unchanged"):
             row(f"One read, heap kept by {step}, MiB", spread([f[step] / MB for f in phases.get("live") or [] if f and step in f]))
         if download := phases.get("download"):
             last = download["last"]
@@ -398,6 +443,9 @@ class Measurement:
                 row("Download: CPU, s", f"{(last['cpu'] - (download['before'] or last)['cpu']) / 1000:.0f}")
         if leave := phases.get("leave"):
             row("Leaving: Syncthing stopped, s", spread([f["seconds"] for f in leave]))
+        if kill := phases.get("kill"):
+            row("Kill in a download: files on the phone, rows on disk", f"{kill['files']:,}, {kill['rows']:,}")
+            row("Kill in a download: recorded by the next run, without a fetch", f"{kill['recorded']}, {kill['unfetched']} ({kill['end']})")
         lines += ["", f"Crashes: {json.dumps(r['crashes'], ensure_ascii=False)}", ""]
         return "\n".join(lines)
 
