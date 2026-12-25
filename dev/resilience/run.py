@@ -949,6 +949,8 @@ class Run:
         self.step(self.scenario["download"])
         download = self.model.new_path(self.scenario["download"])
         self.phone_has_index()
+        # An app opened without a network, as after a kill in a network loss, starts with the files on the device.
+        self.tap_text("All files")
         # The peer invitation banner can cover the first rows on the 320 x 640 ATD image.
         menu = f"More actions for {download}"
         label, (x, y) = self.ui_position("Dismiss", menu)
