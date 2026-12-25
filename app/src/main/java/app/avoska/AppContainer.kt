@@ -58,6 +58,7 @@ import app.avoska.transfer.BackgroundState
 import app.avoska.transfer.CHARGE_INTERNET_MILLIS
 import app.avoska.transfer.backgroundPlan
 import app.avoska.transfer.elapsed
+import app.avoska.transfer.isStorageLow
 import app.avoska.transfer.tickAction
 import app.avoska.transfer.updateWaitingNotice
 import kotlinx.coroutines.CoroutineScope
@@ -246,7 +247,7 @@ class AppContainer(context: Context, demo: Boolean) {
             settings.preferences.map { updateConstraint(it.levels) }.distinctUntilChanged().collect { host.refreshUpdateNetwork() }
         }
         if (host != null && real != null) appScope.launch(Dispatchers.IO) {
-            real.deletionWaits.collect { if (it) host.allowLowStorage() }
+            real.deletionWaits.collect { host.refreshStorage() }
         }
         // A one-time permission ends with its Sync, on another network and with a change of the levels.
         if (network != null) appScope.launch(Dispatchers.Main.immediate) {
@@ -379,7 +380,8 @@ class AppContainer(context: Context, demo: Boolean) {
         GoCrashLog.install(files)
         val home = File(files, "syncthing")
         val changes = PhoneChanges(File(files, "changes.json"), File(files, "outbox"))
-        bringMovedFilesBack(BridgeProcess, home, changes.changes.value)
+        val catalogue = File(files, "catalogue.json")
+        bringMovedFilesBack(BridgeProcess, home, changes.changes.value, catalogue)
         return RestSyncEngine(
             scope = appScope,
             process = BridgeProcess,
@@ -388,7 +390,7 @@ class AppContainer(context: Context, demo: Boolean) {
             dataRoot = File(files, FOLDERS_DIR),
             selection = checkNotNull(selection),
             cache = StatusCache(File(files, "status.json")),
-            catalogue = Catalogue(File(files, "catalogue.json"), File(files, LIBRARY_DIR), onReadError = {
+            catalogue = Catalogue(catalogue, File(files, LIBRARY_DIR), onReadError = {
                 android.util.Log.w("AvoskaEngine", "Could not read the file catalogue", it)
             }),
             decisions = decisions,
@@ -404,6 +406,7 @@ class AppContainer(context: Context, demo: Boolean) {
             allowOnce = ::allowOnce,
             changesHold = allowance::hold,
             pendingRestore = pendingRestore,
+            storageLow = context::isStorageLow,
             identityRefused = { settings.setRestoreNotice(true) },
             requestsRead = { requests ->
                 withContext(Dispatchers.Main) {

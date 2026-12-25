@@ -1,6 +1,8 @@
 package app.avoska.transfer
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import androidx.core.content.edit
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -255,8 +257,13 @@ internal fun updateBudget(tier: UpdateTier, chargeTimedOut: Boolean): Long = whe
     else -> UPDATE_BUDGET_MILLIS
 }
 
-/** Tags a run that also starts on low storage: a deletion waits, which frees space. */
+/** Tags a run that also starts on low storage: a deletion waits, which frees space. It then downloads nothing. */
 internal const val LOW_STORAGE = "low-storage"
+
+/** Whether Android says that the storage is low, from the same sticky broadcast as WorkManager's constraint. */
+@Suppress("DEPRECATION") // Nothing else tells what the constraint goes by.
+internal fun Context.isStorageLow(): Boolean =
+    registerReceiver(null, IntentFilter(Intent.ACTION_DEVICE_STORAGE_LOW)) != null
 
 /** A run's constraints: [network] null needs none. */
 internal fun updateConstraints(

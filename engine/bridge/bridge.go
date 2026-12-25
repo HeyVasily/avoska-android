@@ -397,10 +397,15 @@ func (r *running) shutdown() {
 	r.wg.Wait()
 }
 
+// stopApp stops Syncthing and waits until it has stopped.
+func (r *running) stopApp(status svcutil.ExitStatus) {
+	r.app.Stop(status)
+}
+
 // stop stops the app; lib/syncthing closes the database itself.
 func (r *running) stop() {
 	r.stopDownloads()
-	r.app.Stop(svcutil.ExitSuccess)
+	r.stopApp(svcutil.ExitSuccess)
 	r.app.Wait()
 	r.shutdown()
 }

@@ -25,6 +25,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -195,9 +196,11 @@ type movedFile struct {
 	Path string `json:"path"` // in the folder
 	// Source is the library file, relative to the app-private directory.
 	Source string `json:"source"`
-	// Time is the file's modification time in Unix nanoseconds, which the trash
-	// can changes; 0 when not known.
-	Time int64 `json:"time,omitempty"`
+	// Size, Time and BlocksHash are the file's size, its modification time in Unix
+	// nanoseconds, which the trash can changes, and its hash as the index has it.
+	Size       int64  `json:"size"`
+	Time       int64  `json:"time"`
+	BlocksHash string `json:"blocksHash"` // empty when not known
 }
 
 type changeResult struct {
@@ -778,7 +781,8 @@ func (j *changeJob) apply(ctx context.Context, r *running, holdAt string) (state
 		return "", err
 	}
 	for i := range j.moved.Moved {
-		j.moved.Moved[i].Time = j.items[i].modTime.UnixNano()
+		m, it := &j.moved.Moved[i], j.items[i]
+		m.Size, m.Time, m.BlocksHash = it.size, it.modTime.UnixNano(), hex.EncodeToString(it.blocksHash)
 	}
 	files := j.filePaths()
 	explicit := append(slices.Clone(j.oldDirs), j.madeDirs...)
@@ -959,12 +963,17 @@ func (it *changeItem) read(ctx context.Context) error {
 	}
 	it.size, it.modTime = info.Size(), info.ModTime()
 	it.toModTime = it.modTime
-	blocks, err := scanner.Blocks(ctx, f, protocol.BlockSize(info.Size()), info.Size(), nil)
+	it.blocksHash, err = blocksHashOf(ctx, f, info.Size())
+	return err
+}
+
+// blocksHashOf is the hash the index has for a new file of this content.
+func blocksHashOf(ctx context.Context, content io.Reader, size int64) ([]byte, error) {
+	blocks, err := scanner.Blocks(ctx, content, protocol.BlockSize(size), size, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	it.blocksHash = protocol.BlocksHash(blocks)
-	return nil
+	return protocol.BlocksHash(blocks), nil
 }
 
 // adopt copies each source to its paths the computers have as a file, or
@@ -1495,7 +1504,7 @@ func (j *changeJob) restore(ctx context.Context, r *running, root *os.Root, jour
 		err = removeDurable(j.home, journalName)
 	}
 	if err != nil {
-		r.app.Stop(svcutil.ExitError) // waits until it has stopped
+		r.stopApp(svcutil.ExitError)
 		j.restoreErr = fmt.Errorf("%w: %w", errRestoreFail, errors.Join(err, restoreMoved(j.private, j.moved)))
 		return j.restoreErr
 	}
@@ -1654,10 +1663,10 @@ func (c contextReader) Read(p []byte) (int, error) {
 // restoreMoved moves each file that is in the folder and not in the library
 // back to the library, and syncs the directories of both. It decides from the
 // disk alone, so it can run again after a kill at any point. A file in both
-// places is a copy, which removeCopies removes; a file in neither was deleted
-// by a computer. The one in Syncthing's trash can is the phone's, and what is
-// then at its path came from a computer. One file that cannot go back does not
-// keep the others.
+// places is a copy, which removeCopies removes. Only the phone's own file goes
+// back, from its path or from Syncthing's trash can: when neither has it,
+// computers deleted or replaced it, as an update would. One file that cannot go
+// back does not keep the others.
 func restoreMoved(private string, m movedFiles) error {
 	if len(m.Moved) == 0 {
 		return nil
@@ -1675,25 +1684,21 @@ func restoreMoved(private string, m movedFiles) error {
 		}
 	}
 	for _, f := range m.Moved {
-		dir, name, source := filepath.FromSlash(m.Dir), filepath.FromSlash(f.Path), filepath.FromSlash(f.Source)
-		at := filepath.Join(dir, trashName, name)
-		info, err := root.Lstat(at)
-		if errors.Is(err, fs.ErrNotExist) {
-			at = filepath.Join(dir, name)
-			info, err = root.Lstat(at)
+		source := filepath.FromSlash(f.Source)
+		if _, err := root.Lstat(source); err == nil {
+			continue
+		} else if !isMissing(err) {
+			errs = append(errs, err)
+			continue
 		}
-		if errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+		at, err := f.find(root, filepath.FromSlash(m.Dir))
+		if err == nil && at == "" {
 			continue
 		}
 		if err == nil {
-			if _, err = root.Lstat(source); err == nil {
-				continue
-			}
-			if errors.Is(err, fs.ErrNotExist) {
-				err = root.MkdirAll(filepath.Dir(source), 0o700)
-			}
+			err = root.MkdirAll(filepath.Dir(source), 0o700)
 		}
-		if err == nil && f.Time != 0 {
+		if err == nil {
 			err = root.Chtimes(at, time.Unix(0, f.Time), time.Unix(0, f.Time))
 		}
 		if err == nil {
@@ -1720,6 +1725,58 @@ func restoreMoved(private string, m movedFiles) error {
 	return errors.Join(errs...)
 }
 
+// find returns where in the folder dir the phone's file is: at its path or in
+// Syncthing's trash can, or "" when neither holds it. It only reads, so a kill
+// during it changes nothing, and once restoreMoved has set the time of the file
+// found the next try need not read it again.
+func (f movedFile) find(root *os.Root, dir string) (string, error) {
+	name := filepath.FromSlash(f.Path)
+	var errs []error
+	for _, at := range []string{filepath.Join(dir, name), filepath.Join(dir, trashName, name)} {
+		if is, err := f.isAt(root, at); err != nil {
+			errs = append(errs, err)
+		} else if is {
+			return at, nil
+		}
+	}
+	return "", errors.Join(errs...)
+}
+
+// isAt reports whether at is the phone's file. The size and the time prove it,
+// as for Syncthing; with another time, which the trash can sets, the content
+// decides. Without a record of that it is an error, and the file stays.
+func (f movedFile) isAt(root *os.Root, at string) (bool, error) {
+	info, err := root.Lstat(at)
+	if isMissing(err) || err == nil && !info.Mode().IsRegular() {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if info.Size() == f.Size && info.ModTime().UnixNano() == f.Time {
+		return true, nil
+	}
+	if f.BlocksHash == "" {
+		return false, errors.New("the content of a moved file is not known")
+	}
+	if info.Size() != f.Size {
+		return false, nil
+	}
+	file, err := root.Open(at)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	hash, err := blocksHashOf(context.Background(), file, f.Size)
+	return err == nil && hex.EncodeToString(hash) == f.BlocksHash, err
+}
+
+// isMissing reports whether err says that a file is not there, also because a
+// computer's file took the name of its directory.
+func isMissing(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR)
+}
+
 // removeCopies removes what the journal says the bridge may have placed in
 // the folder: the files at its paths and its directories while empty,
 // deepest first. Symlinks are not followed. With them goes what a pull of a
@@ -1737,7 +1794,7 @@ func removeCopies(root *os.Root, journal changeJournal) error {
 	}
 	for _, name := range names {
 		info, err := root.Lstat(name)
-		if errors.Is(err, fs.ErrNotExist) {
+		if isMissing(err) {
 			continue
 		}
 		if err != nil {
@@ -1802,9 +1859,10 @@ func syncDir(dir string) error {
 // to the library, so that the app finds them there before it reads its list of
 // files. It needs no configuration and leaves the journal to the next Start.
 // home is the engine home. queuedJSON is what the app's own queue says about
-// its deletes, [{"dir","moved":[{"path","source"}]}] with dir and source
-// relative to the directory of home; it stands in for a journal that cannot be
-// read, which is still an error. Fails while Syncthing runs.
+// its deletes, [{"dir","moved":[{"path","source","size","time","blocksHash"}]}]
+// with dir and source relative to the directory of home and the rest as in the
+// journal, left out for a file it has no record of; it stands in for a journal
+// that cannot be read, which is still an error. Fails while Syncthing runs.
 func RestoreMoved(home, queuedJSON string) (err error) {
 	defer recoverTo(&err)
 	mu.Lock()

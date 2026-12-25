@@ -1446,6 +1446,55 @@ func TestPhoneChangeComputerDeletesInTheWindow(t *testing.T) {
 	}
 }
 
+// Computers replace the file twice while a delete has it in the folder. The
+// trash can keeps only the last one, which is a computer's: nothing of theirs
+// goes to the library as the phone's file, also after a kill.
+func TestPhoneChangeComputerReplacesTwiceInTheWindow(t *testing.T) {
+	for _, killed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("killed=%v", killed), func(t *testing.T) {
+			g := newGroup(t, 1, map[string][]byte{"s/d.bin": randomData(1, 200<<10)})
+			computer := g.peers[0]
+			g.hold("s/d.bin")
+			c := change{Kind: "delete", From: "s/d.bin"}
+			if killed {
+				g.applyInChild(c, stageAdopt)
+			} else if got := g.apply(c, stageAdopt); got != stopped {
+				t.Fatalf("adopt: %s", got)
+			}
+			var theirs []byte
+			for i := range 2 {
+				theirs = randomData(uint64(20+i), 200<<10)
+				writeWithTime(t, computer.path("s/d.bin"), theirs, time.Now())
+				computer.scan()
+				waitFor(t, waitTimeout, "the phone pulls the computer's file", func() bool {
+					got, err := os.ReadFile(g.phone.path("s/d.bin"))
+					return err == nil && bytes.Equal(got, theirs)
+				})
+			}
+			if killed {
+				g.phone.kill()
+				if err := bridge.RestoreMoved(g.phone.home, "[]"); err != nil {
+					t.Fatal(err)
+				}
+				if exists(t, g.libPath("s/d.bin")) {
+					t.Fatal("a computer's file is in the library before the start")
+				}
+				g.phone.startBridge()
+			} else if got := g.resume(); got != refused || g.last.Reason != "changed-before-switch" {
+				t.Fatalf("delete: %s %+v", got, g.last)
+			}
+			if exists(t, g.libPath("s/d.bin")) {
+				t.Fatal("a computer's file is in the library as the phone's")
+			}
+			g.waitSettled()
+			assertRestored(t, g)
+			if got, err := os.ReadFile(computer.path("s/d.bin")); err != nil || !bytes.Equal(got, theirs) {
+				t.Fatalf("the computer lost its file: %v", err)
+			}
+		})
+	}
+}
+
 // The folder cannot be restored: Syncthing stops, the cancel says that it
 // failed, and the file of a delete is back in the library without a new start,
 // which then restores the folder.
@@ -2244,8 +2293,15 @@ func TestPhoneChangeJournalOfRelease080(t *testing.T) {
 func TestPhoneChangeUnreadableJournalWithAMovedFile(t *testing.T) {
 	data := randomData(1, 1000)
 	g := newGroup(t, 1, map[string][]byte{"d/a.bin": data})
+	// The app's record of the file is the index entry that it was downloaded with.
+	var info bridgeFileInfo
+	if err := json.Unmarshal([]byte(must(bridge.FileInfo(folderID, "d/a.bin"))), &info); err != nil {
+		t.Fatal(err)
+	}
 	g.phone.stop()
-	queued := `[{"dir":"folder","moved":[{"path":"d/a.bin","source":"library/d/a.bin"}]}]`
+	queued := fmt.Sprintf(`[{"dir":"folder","moved":[{"path":"d/a.bin","source":"library/d/a.bin","size":%d,"time":%d,"blocksHash":%q}]}]`,
+		info.Size, info.ModTime.UnixNano(), info.BlocksHash)
+	unknown := `[{"dir":"folder","moved":[{"path":"d/a.bin","source":"library/d/a.bin"}]}]`
 	for _, journal := range []string{"{", `{"version":3,"folder":"x"}`} {
 		writeWithTime(t, g.phone.path("d/a.bin"), data, time.Now())
 		writeAtomic(t, g.journalPath(), []byte(journal))
@@ -2255,6 +2311,9 @@ func TestPhoneChangeUnreadableJournalWithAMovedFile(t *testing.T) {
 		}
 		if !exists(t, g.phone.path("d/a.bin")) {
 			t.Fatal("the start touched the file")
+		}
+		if err := bridge.RestoreMoved(g.phone.home, unknown); err == nil || exists(t, g.libPath("d/a.bin")) {
+			t.Fatalf("a file of unknown content went back: %v", err)
 		}
 		if err := bridge.RestoreMoved(g.phone.home, queued); err == nil {
 			t.Fatalf("no error for the journal %q", journal)

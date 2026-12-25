@@ -2126,6 +2126,31 @@ class TransfersTest {
         assertEquals(listOf(listOf(ONE)), f.backend.starts)
     }
 
+    /** A run that a waiting deletion starts on low storage does not fill what is left. */
+    @Test
+    fun anAutomaticRunOnLowStorageSendsChangesAndDownloadsNothing() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.storageLow = true
+        f.backend.changes += change("a", ONE.folderId)
+        assertEquals(TransferResult.Finished(0), f.transfers.run(UPDATE))
+        assertEquals(listOf("a"), f.backend.changeStarts)
+        assertEquals(emptyList<List<FileRef>>(), f.backend.starts)
+        // The user's own Sync goes on until the storage is full.
+        assertEquals(TransferResult.Finished(2), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun anAutomaticRunStopsItsDownloadsOnceStorageIsLow() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val run = async { f.transfers.run(UPDATE) }
+        while (f.backend.starts.isEmpty()) delay(10)
+        f.backend.storageLow = true
+        assertEquals(TransferResult.Finished(0), run.await())
+        assertEquals(emptyList<FileRef>(), f.backend.fetched)
+        assertTrue("its parts stay for the next run", "cancel" in f.backend.cleanup)
+    }
+
     /** The bridge could not restore the folder after the change and stopped Syncthing: automatic runs give up as after any failure. */
     @Test
     fun aChangeThatStopsSyncthingCountsAsFailed() = runTest {
@@ -2503,6 +2528,8 @@ class TransfersTest {
             else -> null
         }
         override fun freeBytes() = available
+        var storageLow = false
+        override fun mayDownload(request: TransferRequest) = request.kind != SyncKind.UPDATE || !storageLow
         override fun estimate(request: TransferRequest) = preview
         override fun connected() = online
         /** Folders whose computers are not connected while others are. */

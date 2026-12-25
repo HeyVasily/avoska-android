@@ -29,7 +29,7 @@ import java.nio.file.StandardOpenOption.READ
 
 /** The copies published in the app's library, with a durable journal for local renames. */
 class Catalogue(
-    private val file: File,
+    internal val file: File,
     libraryRoot: File,
     private val onReadError: (Exception) -> Unit = {},
     /** Writes the file atomically; tests pass one that counts or fails. */
@@ -427,12 +427,28 @@ class Catalogue(
     }
 
     private fun load(): MutableMap<String, MutableMap<String, Record>> = try {
-        if (!file.exists()) {
-            mutableMapOf()
-        } else {
+        read(file).mapValues { (folderId, rows) ->
+            rows.associateBy { it.identity.name }.toMutableMap().also { records ->
+                val moveSources = records.values.mapNotNull { it.from }.toSet()
+                records.entries.removeAll { (name, record) ->
+                    record.from == null && name !in moveSources && localPath(FileRef(folderId, name))?.isFile != true
+                }
+            }
+        }.toMutableMap()
+    } catch (e: Exception) {
+        onReadError(e)
+        mutableMapOf()
+    }
+
+    companion object {
+        /** The rows saved in [file] by folder, also of files that are not in the library now. */
+        fun saved(file: File): Map<String, List<FileIdentity>> = read(file).mapValues { (_, rows) -> rows.map { it.identity } }
+
+        private fun read(file: File): Map<String, List<Record>> {
+            if (!file.exists()) return emptyMap()
             val json = Json.parseToJsonElement(file.readText()).jsonObject
             require((json["version"] as? JsonPrimitive)?.intOrNull == 1)
-            json.getValue("folders").jsonObject.mapValues { (folderId, list) ->
+            return json.getValue("folders").jsonObject.mapValues { (_, list) ->
                 (list as JsonArray).map { value ->
                     val row = value.jsonObject
                     fun field(key: String) = (row[key] as? JsonPrimitive)?.contentOrNull
@@ -444,17 +460,9 @@ class Catalogue(
                         blocksHash = requireNotNull(field("blocksHash")),
                     )
                     Record(identity, field("from"), (row["carry"] as? JsonPrimitive)?.booleanOrNull)
-                }.associateBy { it.identity.name }.toMutableMap().also { records ->
-                    val moveSources = records.values.mapNotNull { it.from }.toSet()
-                    records.entries.removeAll { (name, record) ->
-                        record.from == null && name !in moveSources && localPath(FileRef(folderId, name))?.isFile != true
-                    }
                 }
-            }.toMutableMap()
+            }
         }
-    } catch (e: Exception) {
-        onReadError(e)
-        mutableMapOf()
     }
 }
 

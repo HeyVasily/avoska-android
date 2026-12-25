@@ -109,6 +109,7 @@ internal class AndroidTransferHost(
      */
     fun startBackgroundUpdate(run: UpdateRun): Boolean = synchronized(this) {
         refreshUpdateNetwork()
+        refreshStorage()
         val unfinished = work.getWorkInfosForUniqueWork(run.tier.chain).get().filterNot { it.state.isFinished }
         val free = unfinished.isEmpty()
         val changes = updateNetwork()
@@ -124,7 +125,8 @@ internal class AndroidTransferHost(
     override fun resumeUpdate(): Boolean = enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.REPLACE)
 
     /**
-     * Whether this process installed the working run [id] for the network it needs now. Otherwise it
+     * Whether this process installed the working run [id] for the network it needs now, and a
+     * deletion still waits if the run also starts on low storage. Otherwise it
      * installs the run again, which [installed] reports, and the caller ends without a transfer. So
      * a run meant for the phone's hotspot waits for an unmetered network once the hotspot is off. At
      * its start, WorkManager 2.12.0 can install all work of an earlier process again, because it misses the job of an ended run or finds one that was at
@@ -134,7 +136,7 @@ internal class AndroidTransferHost(
      */
     fun adopt(id: UUID, tags: Set<String>, installed: () -> Unit = {}): Boolean {
         val run = UpdateRun.of(tags)
-        if (process in tags && run.network(updateNetwork()).tag in tags) return true
+        if (process in tags && run.network(updateNetwork()).tag in tags && (LOW_STORAGE !in tags || deletionWaits())) return true
         if (replace(id, run)) installed()
         return false
     }
@@ -195,16 +197,17 @@ internal class AndroidTransferHost(
     }
 
     /**
-     * A run that waits for storage would never send the deletion that frees it: once one waits, the
-     * runs that wait are installed again without that constraint. Call it off the main thread.
+     * A run that waits for storage would never send the deletion that frees it: while one waits, the
+     * runs that wait are installed again without that constraint, and with it afterwards. A run at
+     * work is left alone: if it starts again, [adopt] looks. Call it off the main thread.
      */
-    fun allowLowStorage(): Unit = synchronized(this) {
-        if (!deletionWaits()) return
+    fun refreshStorage(): Unit = synchronized(this) {
+        val lowStorage = deletionWaits()
         for (chain in UpdateTier.entries.map { it.chain }.distinct()) {
             val unfinished = work.getWorkInfosForUniqueWork(chain).get().filterNot { it.state.isFinished }
             if (unfinished.any { it.state == WorkInfo.State.RUNNING }) continue
-            val waiting = unfinished.firstOrNull { LOW_STORAGE !in it.tags } ?: continue
-            enqueue(UpdateRun.of(waiting.tags), ExistingWorkPolicy.REPLACE)
+            val outdated = unfinished.firstOrNull { (LOW_STORAGE in it.tags) != lowStorage } ?: continue
+            enqueue(UpdateRun.of(outdated.tags), ExistingWorkPolicy.REPLACE)
         }
     }
 

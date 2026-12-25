@@ -4,10 +4,12 @@ package bridge
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +23,7 @@ func movedFixture(t *testing.T, files map[string]string) (string, func(name stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []string{"library/x", "folders/x"} {
+	for _, d := range []string{"library/x", "folders"} {
 		if err := os.MkdirAll(filepath.Join(private, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -44,6 +46,15 @@ func movedFixture(t *testing.T, files map[string]string) (string, func(name stri
 	}
 }
 
+func contentHash(t *testing.T, content string) string {
+	t.Helper()
+	hash, err := blocksHashOf(context.Background(), strings.NewReader(content), int64(len(content)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(hash)
+}
+
 // One file that cannot go back stays in the folder, and the others go back;
 // the next try moves the rest.
 func TestRestoreMovedGoesOnAfterAFailure(t *testing.T) {
@@ -53,8 +64,10 @@ func TestRestoreMovedGoesOnAfterAFailure(t *testing.T) {
 		"library/x/a": "in the way",
 	})
 	moved := movedFiles{Dir: "folders/x"}
-	for _, name := range []string{"a/1", "b/2", "3", "gone"} {
-		moved.Moved = append(moved.Moved, movedFile{Path: name, Source: "library/x/" + name})
+	for name, content := range map[string]string{"a/1": "one", "b/2": "two", "3": "three", "gone": "gone"} {
+		moved.Moved = append(moved.Moved, movedFile{
+			Path: name, Source: "library/x/" + name, Size: int64(len(content)), BlocksHash: contentHash(t, content),
+		})
 	}
 	if err := restoreMoved(private, moved); err == nil {
 		t.Fatal("no error for the file that cannot go back")
@@ -70,6 +83,62 @@ func TestRestoreMovedGoesOnAfterAFailure(t *testing.T) {
 	}
 	if read("library/x/a/1") != "one" || read("folders/x/a/1") != "" {
 		t.Fatal("the file did not go back at the next try")
+	}
+}
+
+// Only what the journal recorded goes back, wherever it is; a computer's file
+// stays, also one of the same size. Size and time prove it without a read.
+func TestRestoreMovedChecksTheContent(t *testing.T) {
+	const trash = "folders/x/" + trashName + "/f"
+	recorded := time.Unix(1_700_000_000, 123_000_000)
+	hash := contentHash(t, "mine")
+	for name, tc := range map[string]struct {
+		files map[string]string
+		times map[string]time.Time
+		hash  string
+		want  string
+		fails bool
+	}{
+		"not replaced":                 {files: map[string]string{"folders/x/f": "mine"}, times: map[string]time.Time{"folders/x/f": recorded}, hash: "not read", want: "mine"},
+		"another time":                 {files: map[string]string{"folders/x/f": "mine"}, hash: hash, want: "mine"},
+		"replaced once":                {files: map[string]string{"folders/x/f": "them", trash: "mine"}, hash: hash, want: "mine"},
+		"replaced twice":               {files: map[string]string{"folders/x/f": "them", trash: "they"}, hash: hash},
+		"replaced past the trash can":  {files: map[string]string{"folders/x/f": "them"}, hash: hash},
+		"another file in the trash":    {files: map[string]string{"folders/x/f": "mine", trash: "them"}, hash: hash, want: "mine"},
+		"another size":                 {files: map[string]string{"folders/x/f": "theirs"}, times: map[string]time.Time{"folders/x/f": recorded}, hash: hash},
+		"its directory is a file":      {files: map[string]string{"folders/x": "them"}, hash: hash},
+		"no record of the content":     {files: map[string]string{"folders/x/f": "them"}, fails: true},
+		"no record, but size and time": {files: map[string]string{"folders/x/f": "mine"}, times: map[string]time.Time{"folders/x/f": recorded}, want: "mine"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			private, read := movedFixture(t, tc.files)
+			for file, at := range tc.times {
+				if err := os.Chtimes(filepath.Join(private, file), at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			moved := movedFiles{Dir: "folders/x", Moved: []movedFile{
+				{Path: "f", Source: "library/x/f", Size: 4, Time: recorded.UnixNano(), BlocksHash: tc.hash},
+			}}
+			if err := restoreMoved(private, moved); (err != nil) != tc.fails {
+				t.Fatalf("restore: %v", err)
+			}
+			if got := read("library/x/f"); got != tc.want {
+				t.Fatalf("the library has %q, want %q", got, tc.want)
+			}
+			if tc.want == "" {
+				for file, content := range tc.files {
+					if read(file) != content {
+						t.Fatalf("%s was touched", file)
+					}
+				}
+				return
+			}
+			info, err := os.Stat(filepath.Join(private, "library/x/f"))
+			if err != nil || !info.ModTime().Equal(recorded) {
+				t.Fatalf("the file has another time: %v", err)
+			}
+		})
 	}
 }
 
@@ -99,6 +168,9 @@ func TestMoveInCopiesBetweenFileSystems(t *testing.T) {
 		SetFreeSpaceForTest(-1)
 	})
 	dir := filepath.Join(private, "folders/x")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)

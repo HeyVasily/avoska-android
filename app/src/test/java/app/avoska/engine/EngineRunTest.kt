@@ -3,6 +3,7 @@ package app.avoska.engine
 import androidx.work.ListenableWorker
 import app.avoska.backup.DeviceIdentity
 import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.LogNotice
 import app.avoska.transfer.NetworkState
 import app.avoska.transfer.workResult
 import kotlinx.coroutines.CoroutineScope
@@ -219,6 +220,44 @@ class EngineRunTest {
         }
     }
 
+    /** Only a deletion that an automatic run can send lets runs start on low storage, and only for the changes. */
+    @Test
+    fun aDeletionThatARunCanSendWaitsAndLowStorageHoldsTheDownloads() = runBlocking {
+        withTimeout(60_000) {
+            val cache = StatusCache(File(tmp.root, "status.json"))
+            fun shared(password: Boolean) = CachedStatus(
+                "PHONE", listOf(Device(PEER, "Home PC", connected = false)),
+                listOf(SharedFolder(FOLDER, "Films", 1, listOf(PEER), if (password) setOf(PEER) else emptySet())),
+            )
+            assertEquals(TransferResult.Finished(2), engine().transfers.run(TransferRequest(SyncKind.SYNC)))
+            assertTrue(File(tmp.root, "library").walk().single { it.name == B }.delete())
+            queue("""{"id":"1","folder":"$FOLDER","kind":"delete","from":"$A","size":4,"state":"queued"}""")
+
+            // Only a computer with a password shares the folder: it never takes a change.
+            cache.save(shared(password = true))
+            val untrusted = engine()
+            assertFalse(untrusted.deletionWaitsNow() || untrusted.deletionWaits.first())
+
+            cache.save(shared(password = false))
+            val changes = changes()
+            val engine = engine(changes = changes, storageLow = { low })
+            assertTrue(engine.deletionWaitsNow() && engine.deletionWaits.first())
+            low = true
+            val before = syncthing.downloads.size
+            assertEquals(TransferResult.Finished(0), engine.transfers.run(TransferRequest(SyncKind.UPDATE)))
+            assertEquals(listOf("1"), syncthing.changes.map { it.id })
+            assertEquals(before, syncthing.downloads.size)
+
+            // Once it failed too often, or is gone, none waits.
+            changes.update("1") { it.copy(failures = Transfers.MAX_CHANGE_FAILURES) }
+            assertFalse(engine.deletionWaits.first { !it })
+            low = false
+            assertEquals(TransferResult.Finished(1), engine.transfers.run(TransferRequest(SyncKind.UPDATE)))
+        }
+    }
+
+    @Volatile private var low = false
+
     @Test
     fun aRenameIsQueuedUnderTheNameSyncthingAnnounces() = runBlocking {
         withTimeout(60_000) {
@@ -279,13 +318,44 @@ class EngineRunTest {
             assertTrue(File(tmp.root, "library").walk().single { it.name == A }.delete())
             val changes = changes()
             val engine = engine(changes = changes)
-            // Not on the computers' word yet: the entry stays.
+            // The index does not say what happened to the file: the entry stays.
+            syncthing.unknown = setOf(A)
             engine.transfers.run(TransferRequest(SyncKind.SYNC))
             assertEquals(1, changes.get("1")?.failures)
             syncthing.deleted = setOf(A)
             engine.transfers.run(TransferRequest(SyncKind.SYNC))
             assertEquals(emptyList<PhoneChange>(), changes.changes.value)
             assertEquals(emptyList<PhoneChange>(), syncthing.changes)
+        }
+    }
+
+    /**
+     * Computers replaced the file while a deletion had it in Syncthing's folder, so the phone has
+     * its copy no more: like an update, whether the bridge says so or the app was killed before.
+     */
+    @Test
+    fun aFileReplacedDuringItsDeletionDownloadsAgainAndTheDeletionEnds() = runBlocking {
+        withTimeout(60_000) {
+            DiagnosticLog.open(tmp.newFolder("log"))
+            fun copy() = File(tmp.root, "library").walk().singleOrNull { it.name == A }
+            assertEquals(TransferResult.Finished(2), engine().transfers.run(TransferRequest(SyncKind.SYNC)))
+            for (killed in listOf(false, true)) {
+                queue("""{"id":"1","folder":"$FOLDER","kind":"delete","from":"$A","size":4,"state":"queued","attempted":$killed}""")
+                if (killed) assertTrue(checkNotNull(copy()).delete())
+                syncthing.onChange = {
+                    assertTrue(it.single().delete())
+                    ChangeProgress("refused", reason = "changed-before-switch")
+                }
+                val changes = changes()
+                assertEquals(TransferResult.Finished(1), engine(changes = changes).transfers.run(TransferRequest(SyncKind.UPDATE)))
+                assertEquals(emptyList<PhoneChange>(), changes.changes.value)
+                assertEquals("copy", copy()?.readText())
+            }
+            assertEquals("after the kill nothing was sent", 1, syncthing.changes.size)
+            assertEquals(
+                List(2) { LogNotice.Reason.FILE_CHANGED },
+                DiagnosticLog.events().mapNotNull { it.notice }.filter { it.kind == LogNotice.Kind.CHANGE_DROPPED }.map { it.reason },
+            )
         }
     }
 
@@ -482,7 +552,8 @@ class EngineRunTest {
     /** Moves the engine's clock ahead of real time. */
     @Volatile private var ahead = 0L
 
-    private fun engine(selected: List<String> = listOf(A, B), changes: PhoneChanges = changes(), holds: UserHolds = UserHoldInMemory()): RestSyncEngine {
+    private fun engine(selected: List<String> = listOf(A, B), changes: PhoneChanges = changes(), holds: UserHolds = UserHoldInMemory(),
+        storageLow: () -> Boolean = { false }): RestSyncEngine {
         val selection = SelectionStore(File(tmp.root, "selection.json"))
         selected.forEach { selection.set(FOLDER, it, true) }
         var clock = 1_000L
@@ -493,6 +564,7 @@ class EngineRunTest {
             transferHost = host,
             userHolds = holds,
             deviceName = "Test phone",
+            storageLow = storageLow,
             restApi = { RestApi(it, syncthing.rest) },
             wallClock = { ++clock },
             monotonicMillis = { System.nanoTime() / 1_000_000 + ahead },
@@ -639,6 +711,8 @@ class EngineRunTest {
         @Volatile var readable = true
         /** Files a computer has deleted. */
         @Volatile var deleted = emptySet<String>()
+        /** Files whose index entry says nothing about a file. */
+        @Volatile var unknown = emptySet<String>()
         @Volatile var sendsList = true
         /** The computer has not accepted the phone: it closes each connection at once. */
         @Volatile var refuses = false
@@ -793,15 +867,25 @@ class EngineRunTest {
         }
 
         override fun globalFiles(folderId: String, names: List<String>) =
-            names.map { if (it in deleted) IndexedFile(it, IndexState.DELETED) else IndexedFile(it, IndexState.FILE, identity(it)) }
+            names.map {
+                when (it) {
+                    in deleted -> IndexedFile(it, IndexState.DELETED)
+                    in unknown -> IndexedFile(it, IndexState.OTHER)
+                    else -> IndexedFile(it, IndexState.FILE, identity(it))
+                }
+            }
 
-        /** The changes from the phone that were started; none ends with a result. */
+        /** What a change does with its files and how it ends: with a failure unless set. */
+        @Volatile var onChange: (List<File>) -> ChangeProgress = { ChangeProgress("failed") }
+        @Volatile private var changeEnd = ChangeProgress("failed")
+        /** The changes from the phone that were started; none ends with a result of a computer. */
         val changes = CopyOnWriteArrayList<PhoneChange>()
         override fun startChange(folderId: String, change: PhoneChange, sources: List<File>): String {
             changes += change
+            changeEnd = onChange(sources)
             return "change"
         }
-        override fun changeProgress(id: String) = ChangeProgress("failed")
+        override fun changeProgress(id: String) = changeEnd
 
         override fun startDownload(folderId: String, names: List<String>, target: File): String {
             batch = names

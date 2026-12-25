@@ -94,6 +94,8 @@ internal data class TransferPlan(val files: List<TransferFile>, val complete: Bo
 internal interface TransferBackend {
     fun gate(request: TransferRequest): TransferPause?
     fun freeBytes(): Long
+    /** Whether a run of [request] may download now; otherwise it only sends changes. */
+    fun mayDownload(request: TransferRequest): Boolean = true
     /** Bytes still needed, accounting for known staging. Zero if the plan is not known yet. */
     fun estimate(request: TransferRequest): Long
     fun select(ref: FileRef)
@@ -1226,9 +1228,13 @@ internal class Transfers(
             val priorities = synchronized(lock) { run.priorities }
             val read = awaitSelected(run.request) { backend.plan(run.request) } ?: return TransferResult.Stopped
             // A Download now plans its refs whether selected or not; deselected files are dropped here,
-            // and so are the files of a class this pass does not carry now.
-            val plan = read.files.filter { backend.isKept(it.ref) && permitted(run, it, priorities) }.sortedBy { file ->
+            // and so are the files of a class this pass does not carry now, or all on low storage.
+            val mayDownload = backend.mayDownload(run.request)
+            val plan = read.files.filter { mayDownload && backend.isKept(it.ref) && permitted(run, it, priorities) }.sortedBy { file ->
                 priorities.indexOfFirst { inside(file.ref, it) }.takeIf { it >= 0 } ?: priorities.size
+            }
+            if (!mayDownload && read.files.isNotEmpty()) {
+                DiagnosticLog.info("${DiagnosticText.transfer(run.request.kind)} downloads nothing: storage is low", LogNotice.REPORT_ONLY)
             }
             run.folders = plan.mapTo(mutableSetOf()) { it.ref.folderId } - run.stalled
             interruption(run)?.let { return it }
@@ -1394,9 +1400,9 @@ internal class Transfers(
         }
     }
 
-    /** The priorities changed, or a file of [files] was deselected or lost its class's network. */
+    /** The priorities changed, the run may download no more, or a file of [files] was deselected or lost its class's network. */
     private fun needsReplan(run: Run, priorities: List<FileRef>, files: List<TransferFile>): Boolean =
-        synchronized(lock) { priorities != run.priorities } || files.any { !backend.isKept(it.ref) || !permitted(run, it, priorities) }
+        synchronized(lock) { priorities != run.priorities } || !backend.mayDownload(run.request) || files.any { !backend.isKept(it.ref) || !permitted(run, it, priorities) }
 
     private fun interruption(run: Run, starting: Boolean = false): TransferResult? {
         trace.transferChecked()

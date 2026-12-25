@@ -74,7 +74,11 @@ no other space; only a file with the indexed size and blocks is moved. `disk`
 renames it back and syncs both directories before `scan` announces that the
 folder has it no more, and the app deletes it once the change is applied. On two
 file systems it is copied as in a rename. A file that a pull deleted or replaced
-in the folder before the switch comes back from the trash can.
+in the folder before the switch comes back from the trash can. Only a file with
+the size and the blocks in the journal goes back; size and time together prove
+it without a read. When neither place has it, computers replaced it more than
+once, or past the trash can: nothing goes back, and the change is refused as
+`changed-before-switch`.
 A directory change (`"directory": true`) deletes or renames a directory with
 the files and subdirectories it lists, each file with its own source, in one
 switch: every directory is unignored exactly too, the index may hold nothing

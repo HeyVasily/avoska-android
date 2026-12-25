@@ -104,6 +104,8 @@ internal class RestSyncEngine(
     private val pendingRestore: PendingRestore? = null,
     /** The identity of a restore was not valid, so the phone keeps its own. */
     private val identityRefused: () -> Unit = {},
+    /** Whether Android says that the storage is low. */
+    private val storageLow: () -> Boolean = { false },
     /** Receives what computers ask of the user at the end of each run, before its Syncthing stops. */
     private val requestsRead: suspend (OpenRequests) -> Unit = {},
 ) : SyncEngine {
@@ -505,18 +507,16 @@ internal class RestSyncEngine(
     /** Whether a background run has something to do: files selected for the phone, or a change to send. */
     internal fun hasBackgroundWork(): Boolean =
         selection.rules.value.values.any { rules -> rules.values.any { it } } ||
-            changes.changes.value.any { automatic(it) && changesAllowed(it.folderId) }
+            changes.changes.value.any(::automatic)
 
     /** Whether an automatic run has a deletion to send. */
-    val deletionWaits: Flow<Boolean> = changes.changes.map(::deletionWaits).distinctUntilChanged()
+    val deletionWaits: Flow<Boolean> = combine(changes.changes, live) { _, _ -> deletionWaitsNow() }.distinctUntilChanged()
 
-    fun deletionWaitsNow(): Boolean = deletionWaits(changes.changes.value)
+    fun deletionWaitsNow(): Boolean = changes.changes.value.any { it.kind == PhoneChange.Kind.DELETE && automatic(it) }
 
-    private fun deletionWaits(queued: List<PhoneChange>) = queued.any { it.kind == PhoneChange.Kind.DELETE && automatic(it) }
-
-    /** An automatic run sends [change]; one that failed too often waits for a Sync by the user. */
-    private fun automatic(change: PhoneChange) =
-        change.state == PhoneChange.State.QUEUED && change.failures < Transfers.MAX_CHANGE_FAILURES
+    /** An automatic run sends [change] to the folder's computers; one that failed too often waits for a Sync by the user. */
+    private fun automatic(change: PhoneChange) = change.state == PhoneChange.State.QUEUED &&
+        change.failures < Transfers.MAX_CHANGE_FAILURES && changesAllowed(change.folderId)
 
     override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
         if (!visibleFolder(ref.folderId)) return false
@@ -1344,7 +1344,7 @@ internal class RestSyncEngine(
                 process.stop()
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
                 // Only after a change whose end failed: the bridge tried already, and the log says if it could not.
-                bringMovedFilesBack(process, home, changes.changes.value)
+                bringMovedFilesBack(process, home, changes.changes.value, catalogue.file)
                 trace.stopped(apiAddress)
                 live.update {
                     it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), offersRead = false,
@@ -1613,9 +1613,11 @@ internal class RestSyncEngine(
             val decision = decide(SyncKind.UPDATE)
             val queued = changes.changes.value.filter { automatic(it) && classOf(it, decision.largeBytes) in decision.classes }
                 .map { it.folderId }
+            // For a waiting deletion the run would start on low storage, and download nothing.
+            val downloads = !(deletionWaitsNow() && storageLow())
             transfers.offerUpdates(
                 folders.value.filter { (id, data) ->
-                    id in reachable && data.pending.any { decision.classOf(it.sizeBytes) in decision.classes }
+                    downloads && id in reachable && data.pending.any { decision.classOf(it.sizeBytes) in decision.classes }
                 }.keys + queued.filter { it in reachable },
             )
         }
@@ -1675,6 +1677,8 @@ internal class RestSyncEngine(
             sessionHolds.gate(request.kind, offline.value)
 
         override fun freeBytes() = freeSpace()
+        /** An automatic run starts on low storage only for a deletion, which frees some. */
+        override fun mayDownload(request: TransferRequest) = request.kind != SyncKind.UPDATE || !storageLow()
         // Called under the transfers' lock: no index read, a folder read resolves the content.
         override fun select(ref: FileRef) {
             selection.select(ref.folderId, ref.path, content = null)
@@ -1868,7 +1872,7 @@ internal class RestSyncEngine(
                     check(changes.update(current.id) { it.copy(to = name) }) { "Could not rename the change" }
                     current = current.copy(to = name)
                 }
-                current = withoutFilesDeletedMeanwhile(current) ?: throw ChangeDone()
+                current = withoutFilesGoneMeanwhile(current) ?: throw ChangeDone()
                 // Each file's content: the outbox copy of a new file, otherwise the library copy.
                 val sources = current.moves.map { (from) -> catalogue.localPath(FileRef(current.folderId, from)) }
                     .ifEmpty { listOf(changes.outboxFile(current.id)) }
@@ -2105,14 +2109,20 @@ internal class RestSyncEngine(
 
     /**
      * Called under [catalogueLock]: an attempt at a deletion has its files in Syncthing's folder for
-     * a moment, where Syncthing takes a computer's own deletion. After a kill then nothing is left to
-     * send of such a file: it leaves [entry], which ends, for null, when no other is left.
+     * a moment, where Syncthing takes a computer's own deletion or its newer file. After a kill then
+     * nothing is left to send of a deleted file: it leaves [entry], which ends, for null, when no
+     * other is left. A newer file ends the whole of it, as without the kill.
      */
-    private fun withoutFilesDeletedMeanwhile(entry: PhoneChange): PhoneChange? {
+    private fun withoutFilesGoneMeanwhile(entry: PhoneChange): PhoneChange? {
         if (entry.kind != PhoneChange.Kind.DELETE || !entry.attempted) return entry
         val missing = entry.moves.map { it.first }.filter { catalogue.localPath(FileRef(entry.folderId, it))?.isFile != true }
         if (missing.isEmpty()) return entry
-        val gone = process.globalFiles(entry.folderId, missing).filter { it.state == IndexState.DELETED }.map { it.name }.toSet()
+        val states = process.globalFiles(entry.folderId, missing)
+        if (states.any { it.state == IndexState.FILE }) {
+            recordChange(entry, ChangeProgress("refused", reason = "changed-before-switch"))
+            return null
+        }
+        val gone = states.filter { it.state == IndexState.DELETED }.map { it.name }.toSet()
         val left = entry.moves.map { it.first } - gone
         val now = when {
             gone.isEmpty() -> return entry

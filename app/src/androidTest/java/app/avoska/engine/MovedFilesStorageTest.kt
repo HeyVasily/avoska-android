@@ -51,12 +51,13 @@ class MovedFilesStorageTest {
         RandomAccessFile(filler, "rw").use { Os.posix_fallocate(it.fd, 0, root.usableSpace - SIZE / 2) }
         assertTrue("${root.usableSpace} bytes are free", root.usableSpace < SIZE)
 
+        val time = Os.stat(inLibrary.path).st_mtim.run { tv_sec * 1_000_000_000 + tv_nsec }
         // As the bridge moves it in; a kill now leaves the file there, with this journal.
         Os.rename(inLibrary.path, inFolder.path)
         val home = File(root, "syncthing").apply { mkdirs() }
         File(home, "phone-change.json").writeText(
             """{"version":2,"id":"1","folder":"x","kind":"delete","from":"Films/a.mkv","paths":["Films/a.mkv"],"dirs":["Films"],""" +
-                """"dir":"folders/x","moved":[{"path":"Films/a.mkv","source":"library/x/Films/a.mkv"}]}""",
+                """"dir":"folders/x","moved":[{"path":"Films/a.mkv","source":"library/x/Films/a.mkv","size":$SIZE,"time":$time}]}""",
         )
         // The directory it left can be gone by then.
         assertTrue(inLibrary.parentFile!!.delete())
