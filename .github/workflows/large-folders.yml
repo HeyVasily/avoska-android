@@ -54,6 +54,8 @@ jobs:
               raise SystemExit("files must be 1000 to 1000000, ram 1536 to 8192")
           if not 0 < download < min(files) or not 1 <= repeat <= 5:
               raise SystemExit("download must be below files, repeat 1 to 5")
+          if len(files) * len(ram) * repeat > 12:
+              raise SystemExit("files, ram and repeat make more than 12 runs")
           runs = [{"files": f, "ram": r, "download": download, "attempt": n + 1}
                   for f in files for r in ram for n in range(repeat)]
           print("runs=" + json.dumps(runs))

@@ -26,6 +26,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.READ
+import java.util.UUID
 
 /**
  * The copies published in the app's library, with a durable journal for local renames. The file is
@@ -36,8 +37,8 @@ class Catalogue(
     private val file: File,
     libraryRoot: File,
     private val onReadError: (Exception) -> Unit = {},
-    /** The file was written, by a flush that began at this System.nanoTime. */
-    private val onWritten: (File, Long) -> Unit = { _, _ -> },
+    /** So many bytes were written, by a write that began at this System.nanoTime. */
+    private val onWritten: (Long, Long) -> Unit = { _, _ -> },
     /** Runs before the file is read: what brings files back into the library, whose rows a missing file would drop. */
     private val beforeRead: () -> Unit = {},
     /** Writes the file atomically; tests pass one that counts or fails. */
@@ -53,6 +54,20 @@ class Catalogue(
         load()
     }
     private var dirty = false
+
+    /** Names the state of [file], so [addedFile] can say which one its rows follow; "" when no write gave one. */
+    private var id = ""
+
+    /** Downloads that finished since the last whole write of [file], one row a line. */
+    private val addedFile = File(file.path.removeSuffix(".json") + "-added.jsonl")
+
+    /** Rows put since the last write of either file. */
+    private val added = mutableListOf<Pair<String, Record>>()
+
+    /** What [addedFile] is: without rows of this [file], open for more of them, or to be taken over by a [flush] first. */
+    private enum class Added { NONE, OPEN, LEFT }
+
+    private var addedState = Added.NONE
 
     fun targetDirectory(folderId: String): File = File(root, folderDirName(folderId))
 
@@ -155,19 +170,23 @@ class Catalogue(
         return file to siblings.mapNotNull { name -> localPath(FileRef(ref.folderId, name))?.takeIf { it.isFile } }
     }
 
-    /** Record a completed publication. Transfer progress controls when to flush. */
+    /** Record a completed publication. Transfer progress controls when to [saveAdded] and [flush]. */
     fun put(folderId: String, file: FileIdentity) = synchronized(lock) {
         if (localPath(FileRef(folderId, file.name))?.isFile == true) {
-            store(folders.getOrPut(folderId) { mutableMapOf() }, Record(file))
+            val record = Record(file)
+            if (store(folders.getOrPut(folderId) { mutableMapOf() }, record)) added += folderId to record
         }
     }
 
     /**
-     * Complete a move left in the saved journal and remove rows whose file is missing.
-     * The engine calls this before reading its catalogue for the first time.
+     * Complete a move left in the saved journal and remove rows whose file is missing. Downloads
+     * that a killed process added get into the whole file here. The engine calls this before reading its catalogue for the first time.
      */
     fun recoverMoves(selection: SelectionStore) = synchronized(lock) {
-        if (folders.values.none { copies -> copies.values.any { it.from != null } }) return@synchronized
+        if (folders.values.none { copies -> copies.values.any { it.from != null } }) {
+            if (addedState == Added.LEFT) flush()
+            return@synchronized
+        }
         for ((folderId, copies) in folders) {
             finishMoves(folderId, copies, selection)
             dropMissing(folderId, copies)
@@ -384,38 +403,60 @@ class Catalogue(
     }
 
     /**
-     * How long a running download waits between two writes of the file: they are whole, so the wait
-     * grows with the file and the bytes written per second stay the same.
+     * Writes the rows of downloads that finished since the last write behind those already in
+     * [addedFile], so a running download does not write the whole file each time. The next [flush]
+     * takes them over.
      */
-    internal fun flushMillis(): Long = (1_000 * file.length() / FLUSH_BYTES_PER_SECOND).coerceAtMost(MAX_FLUSH_MILLIS)
+    fun saveAdded() = synchronized(lock) {
+        if (added.isEmpty()) return@synchronized
+        // Behind rows of an earlier process, or a line that a kill or a failure cut off, nothing is added.
+        if (addedState == Added.LEFT) return@synchronized flush()
+        val start = System.nanoTime()
+        val rows = added.joinToString("") { (folderId, record) -> JsonObject(record.toJson() + ("folder" to JsonPrimitive(folderId))).toString() + "\n" }
+        val first = addedState == Added.NONE
+        val bytes = (if (first) buildJsonObject { put("id", id) }.toString() + "\n" + rows else rows).toByteArray()
+        addedState = Added.LEFT
+        FileOutputStream(addedFile, !first).use { output ->
+            output.write(bytes)
+            output.fd.sync()
+        }
+        if (first) syncDirectory(checkNotNull(addedFile.absoluteFile.parentFile))
+        addedState = Added.OPEN
+        added.clear()
+        onWritten(bytes.size.toLong(), start)
+    }
 
+    /** Writes every row. The file gets a new [id], so a kill before [addedFile] is gone leaves rows that no longer count. */
     fun flush() = synchronized(lock) {
         if (!dirty) return@synchronized
         val start = System.nanoTime()
+        val next = UUID.randomUUID().toString()
         val json = buildJsonObject {
             put("version", 1)
+            put("id", next)
             put("folders", JsonObject(folders.filterValues { it.isNotEmpty() }.mapValues { (_, copies) ->
-                JsonArray(copies.values.sortedBy { it.identity.name }.map { record ->
-                    buildJsonObject {
-                        put("name", record.identity.name)
-                        put("size", record.identity.size)
-                        put("modTime", record.identity.modTime)
-                        put("version", record.identity.version)
-                        put("blocksHash", record.identity.blocksHash)
-                        record.from?.let { put("from", it) }
-                        record.carry?.let { put("carry", it) }
-                    }
-                })
+                JsonArray(copies.values.sortedBy { it.identity.name }.map { it.toJson() })
             }))
         }
+        // A write that fails may still have replaced the file: until one succeeds nothing is added to it.
+        addedState = Added.LEFT
         write(file, json)
+        id = next
         dirty = false
-        onWritten(file, start)
+        added.clear()
+        addedState = Added.NONE
+        addedFile.delete()
+        onWritten(file.length(), start)
     }
 
-    private companion object {
-        const val FLUSH_BYTES_PER_SECOND = 4 * 1024L
-        const val MAX_FLUSH_MILLIS = 5 * 60_000L
+    private fun Record.toJson() = buildJsonObject {
+        put("name", identity.name)
+        put("size", identity.size)
+        put("modTime", identity.modTime)
+        put("version", identity.version)
+        put("blocksHash", identity.blocksHash)
+        from?.let { put("from", it) }
+        carry?.let { put("carry", it) }
     }
 
     private fun finishMoves(folderId: String, copies: MutableMap<String, Record>, selection: SelectionStore) {
@@ -463,9 +504,9 @@ class Catalogue(
         }
     }
 
-    private fun store(copies: MutableMap<String, Record>, record: Record) {
-        if (copies.put(record.identity.name, record) != record) dirty = true
-    }
+    /** False when the row was there already. */
+    private fun store(copies: MutableMap<String, Record>, record: Record): Boolean =
+        (copies.put(record.identity.name, record) != record).also { if (it) dirty = true }
 
     private fun dropMissing(folderId: String, copies: MutableMap<String, Record>) {
         val names = LibraryNames(folderId)
@@ -486,35 +527,64 @@ class Catalogue(
     }
 
     private fun load(): MutableMap<String, MutableMap<String, Record>> = try {
-        if (!file.exists()) {
-            mutableMapOf()
-        } else {
+        val rows = mutableMapOf<String, MutableMap<String, Record>>()
+        if (file.exists()) {
             val json = Json.parseToJsonElement(file.readText()).jsonObject
             require((json["version"] as? JsonPrimitive)?.intOrNull == 1)
-            json.getValue("folders").jsonObject.mapValues { (folderId, list) ->
-                (list as JsonArray).map { value ->
-                    val row = value.jsonObject
-                    fun field(key: String) = (row[key] as? JsonPrimitive)?.contentOrNull
-                    val identity = FileIdentity(
-                        name = requireNotNull(field("name")),
-                        size = requireNotNull((row["size"] as? JsonPrimitive)?.longOrNull).also { require(it >= 0L) },
-                        modTime = requireNotNull(field("modTime")),
-                        version = requireNotNull(field("version")),
-                        blocksHash = requireNotNull(field("blocksHash")),
-                    )
-                    Record(identity, field("from"), (row["carry"] as? JsonPrimitive)?.booleanOrNull)
-                }.associateBy { it.identity.name }.toMutableMap().also { records ->
-                    val moveSources = records.values.mapNotNull { it.from }.toSet()
-                    val names = LibraryNames(folderId)
-                    records.entries.removeAll { (name, record) ->
-                        record.from == null && name !in moveSources && !names.isFile(name)
-                    }
-                }
-            }.toMutableMap()
+            json.getValue("folders").jsonObject.forEach { (folderId, list) ->
+                rows[folderId] = (list as JsonArray).map { record(it.jsonObject) }.associateBy { it.identity.name }.toMutableMap()
+            }
+            id = (json["id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         }
+        loadAdded(rows)
+        for ((folderId, records) in rows) {
+            val moveSources = records.values.mapNotNull { it.from }.toSet()
+            val names = LibraryNames(folderId)
+            records.entries.removeAll { (name, record) ->
+                record.from == null && name !in moveSources && !names.isFile(name)
+            }
+        }
+        rows
     } catch (e: Exception) {
+        // The rows added to a file that cannot be read are not known to be its own.
+        addedState = Added.LEFT
         onReadError(e)
         mutableMapOf()
+    }
+
+    /** Puts the rows of [addedFile] into [rows] when they follow the file as read; the first cut off line ends them. */
+    private fun loadAdded(rows: MutableMap<String, MutableMap<String, Record>>) {
+        if (!addedFile.isFile) return
+        try {
+            val lines = addedFile.readText().split('\n').dropLast(1)
+            val head = Json.parseToJsonElement(lines.firstOrNull() ?: return).jsonObject
+            if ((head["id"] as? JsonPrimitive)?.contentOrNull != id) return
+            addedState = Added.LEFT
+            for (line in lines.drop(1)) {
+                val row = Json.parseToJsonElement(line).jsonObject
+                val folderId = requireNotNull((row["folder"] as? JsonPrimitive)?.contentOrNull)
+                val record = record(row)
+                rows.getOrPut(folderId) { mutableMapOf() }[record.identity.name] = record
+                dirty = true
+            }
+        } catch (_: IllegalArgumentException) {
+            // What came before the line counts.
+        } catch (e: IOException) {
+            addedState = Added.LEFT
+            onReadError(e)
+        }
+    }
+
+    private fun record(row: JsonObject): Record {
+        fun field(key: String) = (row[key] as? JsonPrimitive)?.contentOrNull
+        val identity = FileIdentity(
+            name = requireNotNull(field("name")),
+            size = requireNotNull((row["size"] as? JsonPrimitive)?.longOrNull).also { require(it >= 0L) },
+            modTime = requireNotNull(field("modTime")),
+            version = requireNotNull(field("version")),
+            blocksHash = requireNotNull(field("blocksHash")),
+        )
+        return Record(identity, field("from"), (row["carry"] as? JsonPrimitive)?.booleanOrNull)
     }
 }
 

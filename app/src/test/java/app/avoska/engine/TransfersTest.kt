@@ -45,28 +45,21 @@ class TransfersTest {
         assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
     }
 
-    /** The records of finished files are written ever less often as their file grows, but not after many bytes. */
+    /** A kill can come at any time, and the whole catalogue is too large to write each second. */
     @Test
-    fun finishedFilesAreRecordedAtTheIntervalOfTheBackend() = runTest {
+    fun finishedFilesAreSavedEachSecondAndTheCatalogueOnceAtTheEnd() = runTest {
         val refs = (0..<20).map { FileRef("first", "file $it") }
-        suspend fun flushes(size: Long, interval: Long): Int {
-            val f = fixture(*refs.toTypedArray())
-            f.backend.interval = interval
-            for (done in 1..refs.size) {
-                f.backend.terminal += TransferProgress(if (done == refs.size) "completed" else "running", files = refs.mapIndexed { n, ref ->
-                    TransferFileProgress(ref.path, size, size, n < done, "hash", "time", "version")
-                })
-            }
-            f.transfers.request(SYNC)
-            assertEquals(TransferResult.Finished(20), f.transfers.run(SYNC))
-            assertEquals(refs.toSet(), f.backend.catalogue)
-            return f.backend.cleanup.count { it == "flush" }
+        val f = fixture(*refs.toTypedArray())
+        for (done in 1..refs.size) {
+            f.backend.terminal += TransferProgress(if (done == refs.size) "completed" else "running", files = refs.mapIndexed { n, ref ->
+                TransferFileProgress(ref.path, 10, 10, n < done, "hash", "time", "version")
+            })
         }
-        // One file each second; the last flush is the one at the end of the run.
-        assertEquals(20 + 1, flushes(size = 10, interval = 0))
-        assertEquals(4 + 1, flushes(size = 10, interval = 5_000))
-        assertEquals(1 + 1, flushes(size = 10, interval = 60_000))
-        assertEquals(10 + 1, flushes(size = 128L shl 20, interval = 60_000))
+        f.transfers.request(SYNC)
+        assertEquals(TransferResult.Finished(20), f.transfers.run(SYNC))
+        assertEquals(refs.toSet(), f.backend.catalogue)
+        assertEquals((1..20).toList(), f.backend.saves)
+        assertEquals(1, f.backend.cleanup.count { it == "flush" })
     }
 
     @Test
@@ -2638,8 +2631,11 @@ class TransfersTest {
             discarded += folderId
         }
 
-        var interval = 0L
-        override fun flushMillis() = interval
+        /** The files recorded at each save. */
+        val saves = mutableListOf<Int>()
+        override suspend fun saveCompleted() {
+            saves += catalogue.size
+        }
         override suspend fun flush() {
             cleanup += "flush"
         }

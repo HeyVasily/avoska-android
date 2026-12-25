@@ -130,12 +130,6 @@ internal interface TransferBackend {
     fun allConfirmed(): Boolean = false
 
     /**
-     * How long after a [flush] the next one of a running download should wait, by the cost of the
-     * last. A file whose record a kill lost is recorded again by the next run, from its bytes.
-     */
-    fun flushMillis(): Long = 0
-
-    /**
      * Holds Syncthing for [request] and waits for its session; the session is of [mode] when this
      * hold is the first. [taken] runs once the hold counts: from then on [release] balances it,
      * even if waiting for the session is cancelled.
@@ -153,6 +147,9 @@ internal interface TransferBackend {
 
     /** Discards staged parts of the folder's deselected files after their batch was cancelled. */
     suspend fun discardUnkept(folderId: String)
+    /** Makes the records of the files completed so far durable, at a cost that follows their number. */
+    suspend fun saveCompleted()
+    /** Writes every record, at the end of a session's work. */
     suspend fun flush()
 
     /**
@@ -313,10 +310,8 @@ internal class Transfers(
         var closed = false
         var filesDone = 0
         var bytesDone = 0L
-        var lastFlush: Long? = null
+        var lastSave: Long? = null
         var dirty = false
-        /** Bytes of the files recorded since the last flush. */
-        var unsavedBytes = 0L
         var disconnectedAt: Long? = null
         /** Folders with files left for this run; any computer counts as a connection before the first plan. */
         var folders = emptySet<String>()
@@ -1345,17 +1340,14 @@ internal class Transfers(
                 if (backend.complete(batch.folder, file)) {
                     run.filesDone++
                     run.bytesDone += file.bytesTotal
-                    run.unsavedBytes += file.bytesTotal
                     run.dirty = true
                 }
             }
         }
         val now = nowMillis()
-        val wait = if (run.unsavedBytes >= MAX_UNSAVED_BYTES) POLL_MILLIS else maxOf(POLL_MILLIS, backend.flushMillis())
-        if (run.dirty && run.lastFlush?.let { now - it >= wait } != false) {
-            backend.flush()
-            run.lastFlush = now
-            run.unsavedBytes = 0
+        if (run.dirty && run.lastSave?.let { now - it >= POLL_MILLIS } != false) {
+            backend.saveCompleted()
+            run.lastSave = now
             run.dirty = false
         }
     }
@@ -1561,9 +1553,6 @@ internal class Transfers(
         private const val MAX_START_ATTEMPTS = 3
         private const val MAX_READ_ATTEMPTS = 3
         private const val POLL_MILLIS = 1_000L
-
-        /** Files with this many bytes are not left without a saved record: the next run would read them all. */
-        private const val MAX_UNSAVED_BYTES = 256L shl 20
 
         /** A change waits this long for a connected computer to make progress fetching it. */
         const val CHANGE_STALL_MILLIS = 10 * 60 * 1_000L

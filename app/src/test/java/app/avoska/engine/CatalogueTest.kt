@@ -150,6 +150,114 @@ class CatalogueTest {
         assertFalse(old.exists())
     }
 
+    private val added get() = File(tmp.root, "catalogue-added.jsonl")
+
+    private fun deleted(name: String) = Reconciliation(emptyMap(), setOf(name), emptyList(), emptyList(), emptyList())
+
+    /** A kill in a download, then a delete and a rename on the computer before the next run. */
+    @Test
+    fun finishedFilesAreKnownAfterAKillWithoutAFullWrite() {
+        val first = catalogue()
+        publish(first, "old")
+        first.flush()
+        val saved = file.readText()
+        val files = listOf("deleted", "renamed", "stays").associateWith { publish(first, it) }
+        first.saveAdded()
+        assertEquals(saved, file.readText())
+
+        val next = catalogue()
+        val selection = selection().apply { set("media", "", true) }
+        next.recoverMoves(selection)
+        next.apply("media", deleted("deleted"), selection, cleanup = true)
+        next.apply("media", deleted("renamed").copy(moves = listOf(LocalMove("renamed", identity("new name")))), selection, cleanup = true)
+        assertFalse(files.getValue("deleted").exists())
+        assertFalse(files.getValue("renamed").exists())
+        assertEquals(setOf("old", "stays", "new name"), catalogue().entries("media").keys)
+        assertFalse(added.exists())
+    }
+
+    @Test
+    fun aTornLastLineOfTheFinishedFilesLosesOnlyThatLine() {
+        val first = catalogue()
+        publish(first, "a")
+        first.saveAdded()
+        publish(first, "b")
+        first.saveAdded()
+        added.writeText(added.readText().dropLast(5))
+
+        val next = catalogue()
+        assertEquals(setOf("a"), next.entries("media").keys)
+        // Nothing is added behind the torn line, where no reader would find it.
+        publish(next, "c")
+        next.saveAdded()
+        publish(next, "d")
+        next.saveAdded()
+        assertEquals(setOf("a", "c", "d"), catalogue().entries("media").keys)
+    }
+
+    /** A kill after the full write and before the finished files go: their rows are older than the catalogue's. */
+    @Test
+    fun finishedFilesOfAnEarlierCatalogueAreNotReadAgain() {
+        val first = catalogue()
+        publish(first, "a")
+        first.saveAdded()
+        val old = added.readText()
+        val newer = identity("a").copy(version = "v2")
+        first.put("media", newer)
+        first.flush()
+        assertFalse(added.exists())
+        added.writeText(old)
+        assertEquals(mapOf("a" to newer), catalogue().entries("media"))
+
+        // The left file does not take rows of this catalogue either.
+        val next = catalogue()
+        publish(next, "b")
+        next.saveAdded()
+        assertEquals(mapOf("a" to newer, "b" to identity("b")), catalogue().entries("media"))
+    }
+
+    @Test
+    fun aFailedAppendIsFollowedByAFullWrite() {
+        val first = catalogue()
+        publish(first, "a")
+        assertTrue(added.mkdir())
+        assertTrue(runCatching { first.saveAdded() }.exceptionOrNull() is IOException)
+        first.saveAdded()
+        assertEquals(setOf("a"), catalogue().entries("media").keys)
+    }
+
+    /** Files that were removed or left out after they finished do not come back with the finished files. */
+    @Test
+    fun aFinishedFileThatIsRemovedLeavesNoRow() {
+        val first = catalogue()
+        publish(first, "a")
+        publish(first, "b")
+        first.saveAdded()
+        first.forget("media", "a")
+        assertEquals(setOf("b"), catalogue().entries("media").keys)
+        publish(first, "a")
+        first.saveAdded()
+        first.dropFolder("media")
+        assertTrue(catalogue().entries("media").isEmpty())
+    }
+
+    /** 10,000 downloads: what the catalogue writes in all, saved every 60 files as in a run of some minutes. */
+    @Test
+    fun recordingADownloadWritesAboutTwiceItsRows() {
+        var bytes = 0L
+        val catalogue = Catalogue(file, library, onWritten = { count, _ -> bytes += count })
+        val directory = File(catalogue.targetDirectory("media"), "Notes/000 Archive/0000").apply { mkdirs() }
+        repeat(10_000) { n ->
+            val name = "Note %05d meeting summary.md".format(n)
+            File(directory, name).createNewFile()
+            catalogue.put("media", FileIdentity("Notes/000 Archive/0000/$name", 2048, "2026-01-01T00:00:00.123456789Z", "6HMU4RS:1", "a".repeat(64)))
+            if (n % 60 == 0) catalogue.saveAdded()
+        }
+        catalogue.flush()
+        println("RESULT 10,000 downloads wrote $bytes bytes of catalogue, the file has ${file.length()}")
+        assertTrue("$bytes", bytes in file.length()..file.length() * 9 / 4)
+    }
+
     /** Files as release 0.8.0 wrote them, read late: the first use can be a write, which must keep the rest. */
     @Test
     fun theFilesOfAnEarlierReleaseAreReadBeforeTheFirstWrite() {

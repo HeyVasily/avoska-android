@@ -114,6 +114,9 @@ func listRows(ctx context.Context, rows iter.Seq[indexedRow]) (string, []listEnt
 		if dir == lastDir || dir == "." || missing[dir] {
 			return true
 		}
+		if path.IsAbs(dir) {
+			return false // it has no parent in the folder, and "/" is its own
+		}
 		if i, found := slices.BinarySearchFunc(entries, dir, func(e listEntry, name string) int { return strings.Compare(e.name, name) }); found {
 			return entries[i].directory
 		}

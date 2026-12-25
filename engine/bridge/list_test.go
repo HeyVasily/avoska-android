@@ -57,6 +57,13 @@ func TestListHasEveryParent(t *testing.T) {
 	}
 }
 
+// Syncthing refuses such names; the search for their parents must end all the same.
+func TestListLeavesAbsoluteNamesOut(t *testing.T) {
+	if _, names := listed(t, file("/", 1), file("/a", 1), file("/b/c", 1), file("x", 1)); !slices.Equal(names, []string{"x"}) {
+		t.Fatalf("listed %q", names)
+	}
+}
+
 func TestListRevision(t *testing.T) {
 	base, _ := listed(t, file("a", 1), file("b", 2))
 	if again, _ := listed(t, file("a", 1), file("b", 2)); again != base {

@@ -143,7 +143,7 @@ internal class EngineProbe(
     override fun folderReadStarted() = EngineProbeMeasure.readStarted()
     override fun folderTreeRead(entries: Int) = EngineProbeMeasure.treeRead(entries)
     override fun folderReadEnded() = EngineProbeMeasure.readEnded()
-    override fun catalogueWritten(file: File, startNanos: Long) = EngineProbeMeasure.catalogueWritten(file, startNanos)
+    override fun catalogueWritten(bytes: Long, startNanos: Long) = EngineProbeMeasure.catalogueWritten(bytes, startNanos)
 
     override fun requested(names: List<String>) {
         // The journal's synced append per name would dominate a measured download of many small files.

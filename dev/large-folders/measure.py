@@ -326,7 +326,7 @@ class Measurement:
     def library(self):
         """(files of the download in the library, their rows in the catalogue on disk)."""
         files = shell(device.app_shell("find files/library -name '*meeting summary.md' | wc -l"))
-        rows = shell(device.app_shell("grep -o 'meeting summary.md' files/catalogue.json | wc -l"))
+        rows = shell(device.app_shell("cat files/catalogue.json files/catalogue-added.jsonl 2>/dev/null | grep -o 'meeting summary.md' | wc -l"))
         return int((files or "0").strip() or 0), int((rows or "0").strip() or 0)
 
     def kill(self):

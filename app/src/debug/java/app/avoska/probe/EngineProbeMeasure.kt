@@ -160,9 +160,9 @@ internal object EngineProbeMeasure {
         if (fetched == 0) publishedUnfetched++
     }
 
-    fun catalogueWritten(file: File, startNanos: Long) {
+    fun catalogueWritten(bytes: Long, startNanos: Long) {
         if (!on) return
-        val write = Timed(now(), (System.nanoTime() - startNanos) / 1_000_000, count = file.length())
+        val write = Timed(now(), (System.nanoTime() - startNanos) / 1_000_000, count = bytes)
         keep(writes, write)
         Log.i(TAG, "catalogue write at=${write.at} ms=${write.millis} bytes=${write.count}")
     }

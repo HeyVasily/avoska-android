@@ -1865,7 +1865,7 @@ internal class RestSyncEngine(
             catalogueLock.withLock { removals.discardUnkept(folderId) }
         }
 
-        override fun flushMillis() = catalogue.flushMillis()
+        override suspend fun saveCompleted() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.saveAdded() } }
         override suspend fun flush() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.flush() } }
 
         override suspend fun finish(request: TransferRequest): Boolean = withContext(Dispatchers.IO) {

@@ -1,6 +1,5 @@
 package app.avoska.engine
 
-import java.io.File
 
 /**
  * Engine and transfer events, reported where they happen. The debug build records them for the
@@ -28,8 +27,8 @@ internal interface EngineTrace {
     fun folderTreeRead(entries: Int) = Unit
     fun folderReadEnded() = Unit
 
-    /** The whole catalogue was written to [file], in a flush that began at [startNanos]. */
-    fun catalogueWritten(file: File, startNanos: Long) = Unit
+    /** [bytes] of the catalogue or of its finished files were written, by a write that began at [startNanos]. */
+    fun catalogueWritten(bytes: Long, startNanos: Long) = Unit
 
     /** One folder read: [moves] local copies moved by this read, [auto] files the next update fetches. */
     fun reconciled(folderId: String, moves: Int, pending: Int) = Unit
