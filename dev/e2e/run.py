@@ -827,17 +827,20 @@ class Scenario:
         self.hold_transfer()
         stopped = self.cursor()
         self.battery(charging=True)
+        # WorkManager may start the run in the process that is still alive, before the system's job.
+        # Android soon takes the network from such a process, which stops the run until the job starts it.
         self.wait_probe(180, "charging again starts the run again",
-                        lambda d: counter_since(d, stopped, "worker", "starts") == 1
+                        lambda d: counter_since(d, stopped, "worker", "starts") >= 1
                         and d["transfer"]["phase"] == "RUNNING" and d["transfer"]["kind"] == "UPDATE")
-        self.wait(60, "the run has a connection again", self.peer_connected)
+        self.wait(120, "the run has a connection again", self.peer_connected)
+        connected = self.cursor()
         device.shell("svc", "wifi", "disable")
         self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
         # WorkManager stops the run for its network, unless the run paused for it first.
         self.wait_probe(60, "leaving the allowed network ends the run and its session",
-                        lambda d: (counter_since(d, stopped, "worker", "stops") == 1
+                        lambda d: (counter_since(d, connected, "worker", "stops") == 1
                                    and d["worker"]["stopReason"] == STOP_REASON_CONSTRAINT_CONNECTIVITY
-                                   or counter_since(d, stopped, "worker", "ends") == 1
+                                   or counter_since(d, connected, "worker", "ends") == 1
                                    and d["worker"]["result"] == "Paused(reason=NETWORK)")
                         and d["session"]["holds"] == 0 and not d["engine"]["running"])
         self.check("leaving the allowed network ends a periodic run")
