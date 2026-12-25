@@ -458,6 +458,11 @@ data class EngineStatus(
     /** Start of the current uninterrupted connection to at least one peer of each folder. */
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
+    /**
+     * The selection and the copies on the phone are read. Until then, shortly after the app opens,
+     * nothing here counts them, and no screen may say that there are none: a folder counts as in use.
+     */
+    val libraryRead: Boolean = true,
     /** Every folder the user ever removed: a new offer of one needs an explicit accept. */
     val removedFolders: Set<String> = emptySet(),
     /** Folders being removed now, until Syncthing's configuration no longer has them. */

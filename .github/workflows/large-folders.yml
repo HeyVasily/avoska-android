@@ -1,0 +1,171 @@
+name: Large folders
+
+# Measures the app with a folder of many files: memory, folder reads, catalogue writes, stalls, start
+# time and the size of Syncthing's database (docs/ci.md, "Large folders"). Only started by hand. It
+# measures and judges nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Files in the shared folder, one run for each number
+        type: string
+        default: '10000 50000 200000'
+      ram:
+        description: Memory of the emulator in MiB, one run for each number
+        type: string
+        default: '2048 4096'
+      download:
+        description: Small files to download
+        type: number
+        default: 2000
+      repeat:
+        description: Runs of each combination (1 to 5)
+        type: number
+        default: 1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan the runs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      runs: ${{ steps.plan.outputs.runs }}
+    steps:
+      - name: Choose the runs
+        id: plan
+        env:
+          FILES: ${{ inputs.files }}
+          RAM: ${{ inputs.ram }}
+          DOWNLOAD: ${{ inputs.download }}
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          python3 -I - <<'PY' >>"$GITHUB_OUTPUT"
+          import json, os
+          files, ram = ([int(n) for n in os.environ[name].split()] for name in ("FILES", "RAM"))
+          download, repeat = int(os.environ["DOWNLOAD"]), int(os.environ["REPEAT"])
+          if not files or not all(1000 <= n <= 1_000_000 for n in files) or not ram or not all(1536 <= n <= 8192 for n in ram):
+              raise SystemExit("files must be 1000 to 1000000, ram 1536 to 8192")
+          if not 0 < download < min(files) or not 1 <= repeat <= 5:
+              raise SystemExit("download must be below files, repeat 1 to 5")
+          if len(files) * len(ram) * repeat > 12:
+              raise SystemExit("files, ram and repeat make more than 12 runs")
+          runs = [{"files": f, "ram": r, "download": download, "attempt": n + 1}
+                  for f in files for r in ram for n in range(repeat)]
+          print("runs=" + json.dumps(runs))
+          PY
+
+  measure:
+    name: ${{ matrix.files }} files, ${{ matrix.ram }} MiB, run ${{ matrix.attempt }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - name: Install the NDK
+        run: bash dev/install-ndk.sh
+      - name: Set up Gradle dependencies
+        uses: ./.github/actions/gradle-dependencies # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
+      # Built before the emulator starts; dev/large-folders.sh then finds the build up to date.
+      - name: Build the app
+        run: >-
+          bash gradlew --no-daemon --dependency-verification strict
+          ${AVOSKA_GRADLE_OFFLINE:+"--offline"} ${AVOSKA_GRADLE_INFO:+"$AVOSKA_GRADLE_INFO"}
+          assembleDebug
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install the system image
+        timeout-minutes: 6
+        # sdkmanager gives up on the first dropped connection of a download.
+        run: |
+          for attempt in 1 2 3; do
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools \
+              "platforms;android-36" "system-images;android-36;default;x86_64" < <(yes) > /dev/null && exit 0
+            echo "::warning::sdkmanager failed (attempt $attempt of 3)"
+            # A broken download stays in sdkmanager's temporary directory and fails the retry too.
+            find "$ANDROID_HOME" -mindepth 1 -maxdepth 1 -name .temp -exec rm -rf {} +
+            sleep 10
+          done
+          exit 1
+      # The emulator writes -stdouterr-file only into an existing file.
+      - name: Prepare the emulator logs
+        run: |
+          mkdir -p .build/large-folders-emulator
+          touch .build/large-folders-emulator/emulator.log
+      - name: Measure
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          FILES: ${{ matrix.files }}
+          DOWNLOAD: ${{ matrix.download }}
+          RAM: ${{ matrix.ram }}
+        with:
+          api-level: 36
+          target: default
+          arch: x86_64
+          ram-size: ${{ matrix.ram }}M
+          disk-size: 12288M
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -HardwareDecoder -no-snapshot -noaudio -no-boot-anim -show-kernel -stdouterr-file ${{ github.workspace }}/.build/large-folders-emulator/emulator.log -logcat '*:I' -logcat-output ${{ github.workspace }}/.build/large-folders-emulator/logcat.txt
+          script: bash dev/large-folders.sh --files "$FILES" --download "$DOWNLOAD" --ram "$RAM"
+      - name: Summarise the run
+        if: always()
+        run: if [ -f .build/large-folders/summary.md ]; then cat .build/large-folders/summary.md >>"$GITHUB_STEP_SUMMARY"; fi
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: large-folders-${{ matrix.files }}-${{ matrix.ram }}-${{ matrix.attempt }}-${{ github.run_attempt }}
+          path: |
+            .build/large-folders/
+            .build/large-folders-emulator/
+            !.build/large-folders/peer-run/
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: ignore
+
+  database:
+    name: Syncthing's database and its maintenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - name: Measure
+        env:
+          ENGINE_DATABASE_FILES: '50000'
+        run: bash dev/test-engine.sh -test.run '^TestDatabaseMaintenance$'
+      - name: Summarise the run
+        if: always()
+        run: if [ -f .build/engine/test.log ]; then { grep RESULT .build/engine/test.log || true; } >>"$GITHUB_STEP_SUMMARY"; fi

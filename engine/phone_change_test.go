@@ -708,13 +708,7 @@ func TestPhoneChangeRestoreKeepsIndex(t *testing.T) {
 		t.Fatal("a second change started")
 	}
 	g.waitSettled()
-	globals := func() string {
-		data, err := bridge.GlobalTree(folderID, "", -1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
+	globals := func() map[string]listedEntry { return listFolder(t, folderID).entries }
 	tree, before, seqs := globals(), snapshots(t, g), peerSequences(t, g)
 	// The Resilience harness resumes the latest change without its ID.
 	if err := bridge.ResumeChangeForTest(""); err != nil {
@@ -727,8 +721,8 @@ func TestPhoneChangeRestoreKeepsIndex(t *testing.T) {
 		t.Fatalf("resume without a held change: %v", err)
 	}
 	g.waitSettled()
-	if after := globals(); after != tree {
-		t.Fatalf("phone's global tree changed by the restore:\n%s\n%s", tree, after)
+	if after := globals(); !maps.Equal(after, tree) {
+		t.Fatalf("phone's global tree changed by the restore:\n%v\n%v", tree, after)
 	}
 	assertPeers(t, g, before, nil, nil)
 	if after := peerSequences(t, g); !slices.Equal(after, seqs) {
@@ -1636,13 +1630,15 @@ func TestPhoneChangeFolderWithATemporaryName(t *testing.T) {
 		"keep/k.txt": randomData(7, 1000),
 	}
 	g := newGroup(t, 2, files)
-	tree, err := bridge.GlobalTree(folderID, "", -1)
-	if err != nil {
-		t.Fatalf("the phone cannot list the folder: %v", err)
+	list := listFolder(t, folderID)
+	for name := range files {
+		if e, ok := list.entries[name]; !ok || e.directory || e.size != 1000 {
+			t.Errorf("the list lacks %s: %+v", name, list.entries)
+		}
 	}
-	for _, name := range []string{"~syncthing~d", "x.txt", ".syncthing.e", "~syncthing~s", "c.bin", "k.txt"} {
-		if !strings.Contains(tree, `"name":"`+name+`"`) {
-			t.Errorf("the list lacks %s: %s", name, tree)
+	for _, name := range []string{"~syncthing~d", ".syncthing.e", ".syncthing.e/sub", "photos", "photos/~syncthing~s", "keep"} {
+		if e, ok := list.entries[name]; !ok || !e.directory {
+			t.Errorf("the list lacks the directory %s: %+v", name, list.entries)
 		}
 	}
 	for name := range files {

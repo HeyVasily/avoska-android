@@ -4,6 +4,7 @@ import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
 import app.avoska.diagnostics.LogNotice
 import app.avoska.diagnostics.TransferProblem
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -151,6 +152,9 @@ internal interface TransferBackend {
 
     /** Discards staged parts of the folder's deselected files after their batch was cancelled. */
     suspend fun discardUnkept(folderId: String)
+    /** Makes the records of the files completed so far durable, at a cost that follows their number. */
+    suspend fun saveCompleted()
+    /** Writes every record, at the end of a session's work. */
     suspend fun flush()
 
     /**
@@ -179,6 +183,11 @@ class UnsendableChange : Exception("Syncthing never sends a file or folder of th
 
 /** A change with nothing left to send, which has ended already. */
 class ChangeDone : Exception("Nothing is left to send of the change")
+
+/** A file of a deletion has no row on the storage, and none could be written: after a kill nothing would know the file. */
+class RowNotSaved(cause: IOException) : IOException("the row of a file was not saved", cause) {
+    val noSpace = generateSequence<Throwable>(cause) { it.cause }.any { e -> listOf("ENOSPC", "No space left", "EDQUOT").any { it in e.message.orEmpty() } }
+}
 
 /**
  * The user's last Stop or Pause, of a transfer of [kind]. No automatic run starts while it holds: a
@@ -314,7 +323,7 @@ internal class Transfers(
         var closed = false
         var filesDone = 0
         var bytesDone = 0L
-        var lastFlush: Long? = null
+        var lastSave: Long? = null
         var dirty = false
         var disconnectedAt: Long? = null
         /** Folders with files left for this run; any computer counts as a connection before the first plan. */
@@ -1002,7 +1011,12 @@ internal class Transfers(
         withContext(NonCancellable) {
             cancelChange(run)
             cancelBatch(run)
-            backend.flush()
+            try {
+                backend.flush()
+            } catch (e: IOException) {
+                // On full storage the next pass can still send a deletion; the end of the run writes again.
+                backend.report(e)
+            }
             clearActiveBatch()
             if (run.holdTaken) {
                 run.holdTaken = false
@@ -1134,8 +1148,10 @@ internal class Transfers(
             } catch (e: Exception) {
                 backend.report(e)
                 DiagnosticLog.info("$label could not send a change from the phone: ${DiagnosticText.reason(e)}")
-                backend.changeEnded(change, ChangeProgress("failed", error = e.message.orEmpty()))
-                if (e !is UnsendableChange) skipped += change.folderId
+                val reason = if (e is RowNotSaved) { if (e.noSpace) "no-space" else "storage-error" } else ""
+                backend.changeEnded(change, ChangeProgress("failed", reason = reason, error = e.message.orEmpty()))
+                // What stops only this one does not hold back another deletion, which may free the space.
+                if (e !is UnsendableChange && e !is RowNotSaved) skipped += change.folderId
                 continue
             }
             DiagnosticLog.info("$label sending a change from the phone: ${change.kind.name.lowercase()}")
@@ -1384,9 +1400,9 @@ internal class Transfers(
             }
         }
         val now = nowMillis()
-        if (run.dirty && run.lastFlush?.let { now - it >= POLL_MILLIS } != false) {
-            backend.flush()
-            run.lastFlush = now
+        if (run.dirty && run.lastSave?.let { now - it >= POLL_MILLIS } != false) {
+            backend.saveCompleted()
+            run.lastSave = now
             run.dirty = false
         }
     }

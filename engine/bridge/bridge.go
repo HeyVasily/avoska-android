@@ -1,7 +1,8 @@
 //go:build noassets
 
 // Package bridge embeds unmodified Syncthing and downloads files through
-// its internal API. The gomobile boundary uses strings, bools and errors.
+// its internal API. The gomobile boundary uses strings, bools, errors
+// and the pages of IndexList.
 //
 // Exported functions recover panics on their own goroutine and return them as
 // errors. A panic inside one of Syncthing's goroutines still ends the process.
@@ -55,15 +56,19 @@ var (
 )
 
 type running struct {
-	app            *syncthing.App
-	gate           *gatedConfig
-	cfg            config.Wrapper
-	homeDir        string
-	job            *downloadJob
-	change         *changeJob
-	downloads      downloadSession
-	cancel         context.CancelFunc
-	wg             sync.WaitGroup
+	app       *syncthing.App
+	gate      *gatedConfig
+	cfg       config.Wrapper
+	homeDir   string
+	job       *downloadJob
+	change    *changeJob
+	downloads downloadSession
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	// Reads of the index that run without mu; stopReads ends them.
+	reads          sync.WaitGroup
+	reading        context.Context
+	stopReads      context.CancelFunc
 	apiAddr        atomic.Pointer[net.TCPAddr]
 	previousLogger *slog.Logger
 	apiKey         string
@@ -194,6 +199,7 @@ func watch(r *running) {
 		lastErr = fmt.Sprintf("Syncthing exited (%v)", status)
 	}
 	r.stopDownloads()
+	r.endReads()
 	r.shutdown()
 }
 
@@ -234,6 +240,7 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		apiKey:    randomKey(),
 		myID:      myID.String(),
 	}
+	r.reading, r.stopReads = context.WithCancel(ctx)
 	evLogger := events.NewLogger()
 	r.serve(ctx, evLogger)
 	cfg, err := syncthing.LoadConfigAtStartup(locations.Get(locations.ConfigFile), cert, evLogger, false, true)
@@ -399,6 +406,13 @@ func (r *running) shutdown() {
 	r.wg.Wait()
 }
 
+// endReads waits for the reads of the index to end. A new one cannot begin:
+// the caller holds mu, or the instance is not published yet.
+func (r *running) endReads() {
+	r.stopReads()
+	r.reads.Wait()
+}
+
 // gatedConfig is Syncthing's configuration with a gate for new connections.
 //
 // Syncthing stops its parts in no fixed order. When its model closes the
@@ -427,6 +441,7 @@ func (r *running) stopApp(status svcutil.ExitStatus) {
 // stop stops the app; lib/syncthing closes the database itself.
 func (r *running) stop() {
 	r.stopDownloads()
+	r.endReads()
 	r.stopApp(svcutil.ExitSuccess)
 	r.app.Wait()
 	r.shutdown()

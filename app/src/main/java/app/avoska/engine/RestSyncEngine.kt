@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancelChildren
@@ -120,7 +121,7 @@ internal class RestSyncEngine(
         val failedAccepts: Set<String> = emptySet(),
         val indexedFolders: Set<String> = emptySet(),
         val folderConnections: Map<String, TimeMark> = emptyMap(),
-        /** Computers with a connection, also one that they are about to refuse; see [confirmed]. */
+        /** Computers with a connection when last asked, also one that they are about to refuse; see [confirmed]. */
         val connected: Set<String> = emptySet(),
         /** Null until Syncthing's device statistics are first read; then only they count. */
         val lastSeen: Map<String, Instant>? = null,
@@ -147,13 +148,32 @@ internal class RestSyncEngine(
         /** Direct addresses each computer last connected on ([knownAddresses]), dialed first at the next start. */
         val knownAddresses: Map<String, List<String>> = emptyMap(),
         val approval: ApprovalWatch = ApprovalWatch(),
+        /** Syncthing dropped events, so one about a lost connection may never come: its next answer counts instead. */
+        val eventsMissed: Boolean = false,
         val remoteFolders: RemoteFolders = RemoteFolders(),
     ) {
         /**
-         * Connected computers that sent their cluster configuration. Syncthing also reports, for about
-         * a second at each dial, a connection to a computer that has not accepted the phone.
+         * With Syncthing's answer that only [answer] are connected, asked for in the state [asked]:
+         * after lost events a computer that is gone counts as disconnected. Events since then are
+         * newer than the answer; each brings another one, which decides.
          */
-        val confirmed: Set<String> get() = if (running) connected intersect indexActivity.keys else emptySet()
+        fun afterMissedEvents(asked: Live, answer: Set<String>): Live {
+            if (!asked.eventsMissed || encryption.connected != asked.encryption.connected || indexActivity != asked.indexActivity) return this
+            val gone = (encryption.connected + indexActivity.keys - answer).map { SyncthingEvent("DeviceDisconnected", it) }
+            return copy(
+                eventsMissed = false,
+                indexActivity = indexActivityAfterEvents(indexActivity, gone, 0),
+                encryption = encryption.reduce(gone),
+                remoteFolders = remoteFolders.reduce(gone),
+            )
+        }
+
+        /**
+         * Connected computers that sent their cluster configuration. Syncthing also reports, for about
+         * a second at each dial, a connection to a computer that has not accepted the phone. Events
+         * count too: the next answer can wait for a long list to be read.
+         */
+        val confirmed: Set<String> get() = if (running) (connected + encryption.connected) intersect indexActivity.keys else emptySet()
     }
 
     /** One folder's global tree and local copies, as last read. */
@@ -185,10 +205,11 @@ internal class RestSyncEngine(
      * the bridge until it ends. Tests that run a Syncthing of their own wait for it.
      */
     internal val noSession: StateFlow<Boolean> get() = sessionIdle
+
+    /** The selection and the catalogue are read, off the main thread, and [folders] shows the copies. */
     private val cataloguePublished = MutableStateFlow(false)
     private val live = MutableStateFlow(Live(
         deviceId = cached?.thisDeviceId.orEmpty(),
-        removing = selection.folderRemovals(),
         indexedFolders = cached?.indexedFolders.orEmpty(),
         syncedAt = cached?.folders.orEmpty().mapNotNull { f -> f.syncedAtMillis?.let { f.id to it } }.toMap(),
         lastSync = cached?.lastSyncMillis,
@@ -196,6 +217,19 @@ internal class RestSyncEngine(
         knownAddresses = cached?.knownAddresses.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
+
+    /** A folder's list as this session last read it whole; [againAt]: an event asks for the next read no earlier. */
+    private class FolderList(val index: RemoteIndex, val againAt: Long)
+
+    /**
+     * The lists of this session, under [catalogueLock]. A failed read drops the folder's, so the next
+     * one reads it whole.
+     */
+    private val lists = HashMap<String, FolderList>()
+    private var memoryShortUntil = Long.MIN_VALUE
+
+    /** Folders whose index may have changed since their list was read. */
+    private val stale: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val sessionHolds = SessionHolds(decide) { localFound.value }
     /** Counts session starts, so a probe that a start interrupted leaves no result. */
     private val sessionStarts = AtomicInteger()
@@ -300,11 +334,12 @@ internal class RestSyncEngine(
     private val availability = combine(offline, decisions, removalFailed, network, appliedNetwork) { o, d, r, wanted, applied ->
         Availability(o, d, r, wanted != applied)
     }.combine(changes.changes) { a, queue -> a.copy(queued = queue.filter { it.state == PhoneChange.State.QUEUED }) }
+        .combine(cataloguePublished) { a, published -> a.copy(libraryRead = published) }
     override val status: StateFlow<EngineStatus> =
-        combine(live, folders, selection.rules, transfers.state, availability, ::buildStatus)
+        combine(live, folders, selection.rulesOnceRead, transfers.state, availability, ::buildStatus)
             .flowOn(Dispatchers.Default)
             .stateIn(scope, SharingStarted.Eagerly, buildStatus(
-                live.value, folders.value, selection.rules.value, transfers.state.value,
+                live.value, folders.value, emptyMap(), transfers.state.value,
                 Availability(offline.value, decisions.value, removalFailed.value, false),
             ))
 
@@ -314,11 +349,13 @@ internal class RestSyncEngine(
         val removalFailed: Boolean,
         val networkPending: Boolean,
         val queued: List<PhoneChange> = emptyList(),
+        val libraryRead: Boolean = false,
     )
 
     init {
         scope.launch(Dispatchers.IO) {
             catalogueLock.withLock {
+                live.update { it.copy(removing = it.removing + selection.folderRemovals()) }
                 for (id in selection.folderRemovals()) {
                     removalDone(id, "", removals.removeFolderData(id))
                 }
@@ -748,6 +785,7 @@ internal class RestSyncEngine(
             catalogueLock.withLock {
                 check(removals.removeFolderData(id)) { "Could not delete local folder data" }
                 folders.update { it - id }
+                lists.remove(id)
             }
             if (rest == null) {
                 removalDone(id, "", true)
@@ -1244,7 +1282,7 @@ internal class RestSyncEngine(
         val t0 = System.nanoTime()
         ready.value = false
         sessionNetwork.value = networkJson
-        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), approval = ApprovalWatch(), removedThisSession = emptyMap()) }
+        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), approval = ApprovalWatch(), eventsMissed = false, removedThisSession = emptyMap()) }
         sessionStarts.incrementAndGet()
         localFound.value = null
         val session = try {
@@ -1266,6 +1304,7 @@ internal class RestSyncEngine(
                 indexActivity = emptyMap())
         }
         verified = emptySet()
+        catalogueLock.withLock { lists.clear() }
         restoreFailureLogged = false
         refreshRequests = requests
         api.value = rest
@@ -1286,6 +1325,7 @@ internal class RestSyncEngine(
                     }
                 }
                 requests.send(null)
+                var later: Job? = null
                 for (first in requests) {
                     // Events come in bursts; one refresh covers a burst. null means everything.
                     delay(REFRESH_DELAY_MILLIS)
@@ -1302,6 +1342,13 @@ internal class RestSyncEngine(
                     } else if (live.value.let { l -> l.remoteFolders.askAgain(l.config?.folders.orEmpty().associate { it.id to it.deviceIds }) }) {
                         launch {
                             delay(RETRY_MILLIS)
+                            requests.trySend(emptySet())
+                        }
+                    }
+                    later?.cancel()
+                    nextListRead()?.let { millis ->
+                        later = launch {
+                            delay(millis)
                             requests.trySend(emptySet())
                         }
                     }
@@ -1326,6 +1373,7 @@ internal class RestSyncEngine(
                             DiagnosticLog.info("Deleted or renamed on a computer, so removed from this phone: $it ${if (it == 1) "file" else "files"}")
                         }
                         folders.update { (it + updates) - selection.folderRemovals() }
+                        lists.clear()
                         for (folder in known) {
                             removals.sweep(folder.id) { names ->
                                 process.globalFiles(folder.id, names).filter { it.state == IndexState.DELETED }.map { it.name }.toSet()
@@ -1394,7 +1442,10 @@ internal class RestSyncEngine(
                 if (batch.discoveredDevices.isNotEmpty()) {
                     live.update { it.copy(locallyDiscovered = it.locallyDiscovered + batch.discoveredDevices) }
                 }
-                if (batch.count > 0) requests.send(if (batch.configChanged) null else batch.changedFolders)
+                stale += batch.changedFolders
+                if (batch.missed) live.update { it.copy(eventsMissed = true) }
+                // An event that never came could be about anything.
+                if (batch.missed || batch.configChanged) requests.send(null) else if (batch.count > 0) requests.send(emptySet())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1430,7 +1481,11 @@ internal class RestSyncEngine(
         }
     }
 
-    /** Reads devices, connections and offers, then the file lists of [changed] folders (null: all). */
+    /**
+     * Reads devices, connections and offers, then brings the folders up to date whose index changed
+     * and the [changed] ones, whose selection or copies did. Null: all, and the index of each is
+     * compared now, whether an event about it came or not.
+     */
     private suspend fun refresh(rest: RestApi, changed: Set<String>?): Boolean = withContext(Dispatchers.IO) {
         var reconnect = false
         if (changed == null) verified = emptySet()
@@ -1439,6 +1494,7 @@ internal class RestSyncEngine(
                 if (live.value.listed == null) reconnect = recoverFolderRemovals(rest)
                 if (restorePending(rest)) reconnect = true
                 val config = readConfig(rest)
+                val asked = live.value
                 val connectionsJson = rest.get("rest", "system", "connections")
                 val connections = parseConnections(connectionsJson)
                 val connected = connections.keys
@@ -1456,7 +1512,8 @@ internal class RestSyncEngine(
                 val folderPeers = config.folders.associate { it.id to it.deviceIds }
                 // Remembered addresses of absent computers lose those whose dial failed since, also when the process is killed later.
                 val failed = if (lastSeen != null && live.value.knownAddresses.keys.any { it !in connected }) failedDials(rest) else null
-                live.update { current ->
+                live.update { latest ->
+                    val current = latest.afterMissedEvents(asked, connected)
                     current.copy(
                         config = config,
                         connected = connected,
@@ -1482,10 +1539,13 @@ internal class RestSyncEngine(
                     val current = folders.value
                     val removing = selection.folderRemovals()
                     val requested = known.values.filter {
-                        it.id !in removing && (firstPass || changed == null || it.id in changed || current[it.id]?.listing == null)
+                        it.id !in removing && (firstPass || changed == null || it.id in changed || current[it.id]?.listing == null || readDue(it.id))
                     }
-                    val updates = requested.mapNotNull { f -> readFolder(f)?.let { f.id to it } }.toMap()
-                    verified = verified - requested.map { it.id }.toSet() + updates.keys
+                    lists.keys.retainAll(known.keys)
+                    // A list whose next read waits is not the current one.
+                    val waiting = if (changed == null) emptySet() else stale.filterNotTo(hashSetOf(), ::readDue)
+                    val updates = requested.mapNotNull { f -> readFolder(f, now = changed == null)?.let { f.id to it } }.toMap()
+                    verified = verified - requested.map { it.id }.toSet() + updates.keys - waiting
                     folders.update { data -> (data.filterKeys { it in known } + updates) - selection.folderRemovals() }
                     requested.size == updates.size
                 }
@@ -1575,30 +1635,82 @@ internal class RestSyncEngine(
     private fun acceptInterrupted(folder: ConfigFolder, deviceId: String): Boolean =
         isManagedFolder(folder, dataRoot) && isAcceptInterrupted(folder, deviceId)
 
-    /** Called with catalogueLock held. Index errors leave held copies intact. */
-    private fun readFolder(folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {
+    /** An event about [id]'s index came, and its list may be read again. */
+    private fun readDue(id: String) = id in stale && lists[id]?.let { it.againAt <= monotonicMillis() } != false
+
+    /** Milliseconds until the next list that waits for its read, or null when none waits. */
+    private suspend fun nextListRead(): Long? = catalogueLock.withLock {
+        lists.filterKeys { it in stale }.values.minOfOrNull { it.againAt }?.let { (it - monotonicMillis()).coerceAtLeast(1) }
+    }
+
+    /** The list of [id] at the present state of the index, read only when that changed. Throws when it cannot be read whole. */
+    private fun currentList(id: String): RemoteIndex {
+        // An event from now on marks the folder again.
+        stale -= id
+        val index = process.readIndex(id, lists[id]?.index?.revision)?.also { trace.folderTreeRead(it.entries.size) }
+            ?: lists.getValue(id).index
+        lists[id] = FolderList(index, againAt = 0)
+        return index
+    }
+
+    /** Asks for the list of [id] at the next refresh, without the wait of an event. Called with catalogueLock held. */
+    private fun readSoon(id: String) {
+        stale += id
+        lists[id]?.let { lists[id] = FolderList(it.index, againAt = 0) }
+    }
+
+    /**
+     * Brings [folder] up to date with its index, the catalogue and the selection. Called with
+     * catalogueLock held. A list that is not whole changes nothing: the held copies and what the
+     * screen shows stay. Without [now], an index that no event is about is not asked, and an event
+     * waits after a slow read ([listWait]).
+     */
+    private fun readFolder(folder: ConfigFolder, now: Boolean = false, cleanup: Boolean = false): FolderData? = try {
         val id = folder.id
+        if (!cleanup && monotonicMillis() < memoryShortUntil) return null
+        val start = monotonicMillis()
+        trace.folderReadStarted()
         val indexReceived = id in live.value.indexedFolders
-        // Shutdown can run after Android has restricted the app's network access.
-        val tree = process.globalTree(id)
-            .filter { catalogue.localPath(FileRef(id, it.path)) != null }
+        val known = lists[id]
+        // The end of a session reads no list only to end: one without a copy to delete does not need it.
+        val read = if (cleanup) false else known == null || now || readDue(id)
+        val inLibrary = catalogue.libraryNames(id)
+        fun usable(index: RemoteIndex) = index.entries.filter { inLibrary(it.path) }.let { if (it.size == index.entries.size) index.entries else it }
+        var tree = usable(if (read) currentList(id) else known?.index ?: RemoteIndex("", emptyList()))
         val active = transfers.state.value.active.filter { it.folderId == id }.map { it.path }.toSet()
-        val result = reconcileFolder(id, tree, active, catalogue, selection, cleanup, changes.guarded(id)) { names -> process.globalFiles(id, names) }
+        val result = reconcileFolder(id, tree, active, catalogue, selection, cleanup, changes.guarded(id),
+            current = { usable(currentList(id)).also { tree = it } }) { names -> process.globalFiles(id, names) }
         trace.reconciled(id, result.moves.size, result.pending.size)
         val current = catalogue.entries(id)
-        val visibleTree = tree.filterNot { it.path in result.tombstones }.toMutableList()
-        val listed = visibleTree.mapTo(hashSetOf()) { it.path }
-        current.values.filter { it.name !in listed && it.name !in result.tombstones }.forEach { entry ->
-            visibleTree.add(RemoteEntry(entry.name, false, entry.size, entry.modifiedMillis))
-        }
-        FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.pending,
+        // Of the names in the list only those the phone knows matter here.
+        val listed = if (current.isEmpty() && result.tombstones.isEmpty()) emptySet()
+            else tree.mapNotNullTo(hashSetOf()) { entry -> entry.path.takeIf { it in current || it in result.tombstones } }
+        val added = current.values.filter { it.name !in listed && it.name !in result.tombstones }
+        val visibleTree = if (added.isEmpty() && result.tombstones.none { it in listed }) tree
+            else tree.filterNot { it.path in result.tombstones } + added.map { RemoteEntry(it.name, false, it.size, it.modifiedMillis) }
+        if (read) lists[id]?.let { lists[id] = FolderList(it.index, monotonicMillis().let { end -> end + listWait(end - start) }) }
+        // Without a list of this session there is none to show.
+        if (lists[id] == null) null
+        else FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.pending,
             readStagedBytes(id), listing = listingForBrowse(indexReceived, tree))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Log.w(TAG, "folder ${folder.id}: $e")
-        DiagnosticLog.error("folder index read", e)
-        null
+        listFailed(folder.id, e)
+    } catch (e: OutOfMemoryError) {
+        // What the read held is free again: the app goes on with the list it shows.
+        memoryShortUntil = monotonicMillis() + MEMORY_WAIT_MILLIS
+        listFailed(folder.id, e)
+    } finally {
+        trace.folderReadEnded()
+    }
+
+    private fun listFailed(id: String, error: Throwable): FolderData? {
+        lists.remove(id)
+        stale += id
+        Log.w(TAG, "folder $id: $error")
+        DiagnosticLog.error("folder index read", error as? Exception ?: IOException("out of memory"))
+        return null
     }
 
     /**
@@ -1828,7 +1940,8 @@ internal class RestSyncEngine(
             catalogueLock.withLock { removals.discardUnkept(folderId) }
         }
 
-        override suspend fun flush() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.flush() } }
+        override suspend fun saveCompleted() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.saveAdded() } }
+        override suspend fun flush() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.save() } }
 
         override suspend fun finish(request: TransferRequest): Boolean = withContext(Dispatchers.IO) {
             // A folder is synced when a connected peer of it confirmed its list, the list was read for
@@ -1877,6 +1990,14 @@ internal class RestSyncEngine(
                 val sources = current.moves.map { (from) -> catalogue.localPath(FileRef(current.folderId, from)) }
                     .ifEmpty { listOf(changes.outboxFile(current.id)) }
                 check(sources.all { it?.isFile == true }) { "The file of the change is missing" }
+                // A deletion moves the files. After a kill they come back, and only their rows say what they are.
+                if (current.kind == PhoneChange.Kind.DELETE) {
+                    try {
+                        catalogue.saveRows(current.folderId, current.moves.map { it.first })
+                    } catch (e: IOException) {
+                        throw RowNotSaved(e)
+                    }
+                }
                 // From here computers may get the change, so a cancel checks the index first.
                 // Its result carries the phone's current ID, which a restore can replace before the next attempt.
                 val phoneIds = (current.phoneIds + live.value.deviceId).distinct()
@@ -2136,7 +2257,7 @@ internal class RestSyncEngine(
         return null
     }
 
-    override val selectionLost: StateFlow<Boolean> get() = selection.lost
+    override val selectionLost: StateFlow<Boolean> get() = selection.lostOnceRead
 
     override suspend fun confirmSelection(): Boolean = withContext(Dispatchers.IO) { selection.confirm() }
 
@@ -2155,6 +2276,7 @@ internal class RestSyncEngine(
         catalogueLock.withLock {
             runningChange = null
             recordChange(change, progress)
+            readSoon(change.folderId)
         }
         refreshRequests?.trySend(setOf(change.folderId))
         Unit
@@ -2259,7 +2381,7 @@ internal class RestSyncEngine(
                 // The folder's rules move with it, and it stays kept at its new place.
                 selection.moveTree(folderId, checkNotNull(entry.from), checkNotNull(entry.to))
                 val results = entry.results.associateBy { it.name }
-                for ((from, to) in entry.moves) catalogue.moveLocal(folderId, from, checkNotNull(results[to]) { "No result for a moved file" }, selection)
+                catalogue.moveLocal(folderId, entry.moves.map { (from, to) -> from to checkNotNull(results[to]) { "No result for a moved file" } }, selection)
             }
             entry.kind == PhoneChange.Kind.NEW -> {
                 val result = checkNotNull(entry.result)
@@ -2369,7 +2491,11 @@ internal class RestSyncEngine(
                 }
             }
         }
-        refreshRequests?.trySend(folderId?.let(::setOf))
+        suspend fun readNow() {
+            if (folderId != null) catalogueLock.withLock { readSoon(folderId) }
+            refreshRequests?.trySend(folderId?.let(::setOf))
+        }
+        readNow()
         var settled = false
         while (!settled) {
             val l = live.value
@@ -2378,6 +2504,8 @@ internal class RestSyncEngine(
             settled = listSettled(l.indexActivity, peers, monotonicMillis(), LIST_QUIET_MILLIS)
             if (!settled) delay(LIST_POLL_MILLIS)
         }
+        // What arrived meanwhile does not wait for its turn.
+        if (folderId?.let { it in stale } ?: stale.isNotEmpty()) readNow()
         true
     } ?: false
 
@@ -2443,13 +2571,16 @@ internal class RestSyncEngine(
     private fun buildStatus(
         l: Live,
         allData: Map<String, FolderData>,
-        rules: Map<String, Map<String, Boolean>>,
+        allRules: Map<String, Map<String, Boolean>>,
         state: TransferState,
         availability: Availability,
     ): EngineStatus {
         val (offline, decision, removalFailed, networkPending) = availability
         val waits = decision.waits
-        val data = allData - l.removing
+        val read = availability.libraryRead
+        // Both were filled before the library counted as read, but their own updates can come after.
+        val data = (if (read && allData.isEmpty()) folders.value else allData) - l.removing
+        val rules = if (read && allRules.isEmpty()) selection.rules.value else allRules
         val devices = buildDevices(l)
         val connected = devices.count { it.connected }
         val views = data.map { (id, d) -> folderView(id, d, rules[id].orEmpty(), state) }
@@ -2464,7 +2595,8 @@ internal class RestSyncEngine(
                 else -> ListSource.STARTING
             },
             folderConnections = l.folderConnections,
-            hasSelectionOrCopies = rules.values.any { true in it.values } || data.values.any { it.local.isNotEmpty() },
+            libraryRead = read,
+            hasSelectionOrCopies = !read || rules.values.any { true in it.values } || data.values.any { it.local.isNotEmpty() },
             connection = when {
                 offline -> Connection.Disabled
                 l.failure != null -> Connection.Failed(l.failure)
@@ -2475,14 +2607,14 @@ internal class RestSyncEngine(
             },
             devices = devices,
             folders = buildFolders(l).map { folder ->
-                val hasCopies = data[folder.id]?.local?.isNotEmpty() ?: catalogue.entries(folder.id).isNotEmpty()
-                folder.copy(inUse = inUse(folder.id, rules[folder.id].orEmpty(), hasCopies))
+                folder.copy(inUse = !read || inUse(folder.id, rules[folder.id].orEmpty(),
+                    data[folder.id]?.local?.isNotEmpty() ?: catalogue.entries(folder.id).isNotEmpty()))
             },
             pendingDevices = if (l.running && !offline) l.pendingDevices.filterNot { pending -> devices.any { it.id == pending.id } } else emptyList(),
             pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
             offersRead = l.running && l.offersRead,
             offerRefresh = l.offerRefresh,
-            removedFolders = selection.removedFolders(),
+            removedFolders = if (read) selection.removedFolders() else emptySet(),
             removingFolders = l.removing,
             sync = state.status,
             failure = state.failure,
@@ -2522,6 +2654,13 @@ internal class RestSyncEngine(
         const val LIST_POLL_MILLIS = 250L
         const val REFRESH_DELAY_MILLIS = 250L
         const val RETRY_MILLIS = 1_000L
+
+        /** How long an event about the index waits after a read of [millis], so that reads take a tenth of the time. */
+        fun listWait(millis: Long) = (9 * millis).coerceAtMost(LIST_WAIT_MILLIS)
+        const val LIST_WAIT_MILLIS = 60_000L
+
+        /** How long no list is read after a read ran out of memory. */
+        const val MEMORY_WAIT_MILLIS = 30_000L
         const val DATA_USAGE_MILLIS = 10 * 60_000L
         const val COPY_BUFFER = 256 * 1024
         const val COPY_PROGRESS_MILLIS = 200L

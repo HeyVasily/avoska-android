@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+
 /**
  * Engine and transfer events, reported where they happen. The debug build records them for the
  * end-to-end test's state probe (`DebugHooks.engineTrace`); the release build passes [NONE].
@@ -17,6 +18,17 @@ internal interface EngineTrace {
 
     /** The running transfer checked its device connection and instructions, about once a second. */
     fun transferChecked() = Unit
+
+    /**
+     * Bringing a folder up to date began; its list was read, with [entries], unless the index had not
+     * changed; it ended, also when it failed.
+     */
+    fun folderReadStarted() = Unit
+    fun folderTreeRead(entries: Int) = Unit
+    fun folderReadEnded() = Unit
+
+    /** [bytes] of the catalogue or of its finished files were written, by a write that began at [startNanos]. */
+    fun catalogueWritten(bytes: Long, startNanos: Long) = Unit
 
     /** One folder read: [moves] local copies moved by this read, [auto] files the next update fetches. */
     fun reconciled(folderId: String, moves: Int, pending: Int) = Unit

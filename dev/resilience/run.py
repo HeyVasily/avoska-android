@@ -478,14 +478,25 @@ class Run:
         return "listed" if ok else "delayed" if reads else "unavailable"
 
     def catalogued(self, path):
-        """Whether catalogue.json has a settled row for `path` (no pending move)."""
+        """Whether the catalogue has a settled row for `path` (no pending move), or a download added one since its last whole write."""
         seen = {}
 
         def read():
-            seen["v"], ok = device.read_json("files/catalogue.json")
-            return (True if ok else None), ""
+            # The added rows first: a whole write between the two reads takes them over.
+            added, ok = device.read_json("files/catalogue-added.jsonl")
+            seen["added"] = added if isinstance(added, str) else ""
+            seen["v"], whole = device.read_json("files/catalogue.json")
+            return (True if ok and whole else None), ""
         self.wait(30, "the app's catalogue can be read", read, "HARNESS")
-        rows = seen["v"].get("folders", {}).get(FOLDER, []) if isinstance(seen["v"], dict) else []
+        catalogue = seen["v"] if isinstance(seen["v"], dict) else {}
+        rows = list(catalogue.get("folders", {}).get(FOLDER, []))
+        try:
+            added = [json.loads(line) for line in seen["added"].splitlines() if line.endswith("}")]
+        except ValueError:
+            added = []
+        # As the app does: rows that follow another state of the catalogue do not count.
+        if added and added[0].get("id") == catalogue.get("id", ""):
+            rows += added[1:]
         return any(isinstance(r, dict) and r.get("name") == path and "from" not in r for r in rows)
 
     def copy_sha(self, path):

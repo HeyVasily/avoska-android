@@ -267,37 +267,7 @@ fun parsePendingFolders(json: JsonElement): List<FolderOffer> =
         }
     }.sortedWith(compareBy({ it.label }, { it.deviceId }))
 
-/**
- * GET /rest/db/browse without a prefix or level limit: the folder's whole global tree, flattened.
- * Symlinks are left out; the app only lists files and directories.
- */
-fun parseTree(json: JsonElement): List<RemoteEntry> {
-    val out = mutableListOf<RemoteEntry>()
-    fun walk(items: JsonArray, prefix: String) {
-        for (item in items) {
-            val o = item as? JsonObject ?: continue
-            val name = o.str("name")
-            if (name.isEmpty()) continue
-            val type = o.str("type").uppercase()
-            val path = prefix + name
-            val modified = parseTime(o.str("modTime"))
-            when {
-                "DIRECTORY" in type -> {
-                    out += RemoteEntry(path, isDirectory = true, sizeBytes = 0, modifiedMillis = modified)
-                    walk(o.arr("children"), "$path/")
-                }
-                "SYMLINK" in type -> Unit
-                else -> out += RemoteEntry(path, isDirectory = false, sizeBytes = o.long("size"), modifiedMillis = modified)
-            }
-        }
-    }
-    walk(json as? JsonArray ?: JsonArray(emptyList()), "")
-    return out
-}
-
 private fun JsonObject.long(key: String): Long = (this[key] as? JsonPrimitive)?.longOrNull ?: 0L
-
-private fun parseTime(text: String): Long = runCatching { Instant.parse(text).toEpochMilli() }.getOrDefault(0L)
 
 /**
  * GET /rest/events: the last event ID, the number of events that need a refresh, the folders whose
@@ -311,6 +281,8 @@ data class EventBatch(
     val peerEvents: List<SyncthingEvent> = emptyList(),
     val remoteIndexes: Map<String, Long> = emptyMap(),
     val discoveredDevices: Set<String> = emptySet(),
+    /** Events between the last batch and this one are gone: Syncthing keeps the last 1,000. */
+    val missed: Boolean = false,
 )
 
 /** GET /rest/db/completion: whether the computer it was asked for shares the folder, or paused it. */
@@ -330,6 +302,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
     val discovered = mutableSetOf<String>()
     val events = json as? JsonArray ?: return EventBatch(since, 0, emptySet(), false)
     var last = since
+    var first = Long.MAX_VALUE
     var count = 0
     val folders = mutableSetOf<String>()
     val remoteIndexes = mutableMapOf<String, Long>()
@@ -339,6 +312,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
         val o = e as? JsonObject ?: continue
         val id = o.long("id")
         last = maxOf(last, id)
+        first = minOf(first, id)
         val type = o.str("type")
         if (type in WATCHED_EVENTS) count++
         if (type in INDEX_EVENTS) {
@@ -361,7 +335,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
             )
         }
     }
-    return EventBatch(last, count, folders, config, peerEvents, remoteIndexes, discovered)
+    return EventBatch(last, count, folders, config, peerEvents, remoteIndexes, discovered, missed = last > since && first > since + 1)
 }
 
 /**

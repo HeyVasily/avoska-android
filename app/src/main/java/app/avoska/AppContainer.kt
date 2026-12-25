@@ -376,7 +376,6 @@ class AppContainer(context: Context, demo: Boolean) {
         val files = context.filesDir
         GoCrashLog.install(files)
         val home = File(files, "syncthing")
-        bringMovedFilesBack(BridgeProcess, home)
         return RestSyncEngine(
             scope = appScope,
             process = BridgeProcess,
@@ -386,7 +385,9 @@ class AppContainer(context: Context, demo: Boolean) {
             cache = StatusCache(File(files, "status.json")),
             catalogue = Catalogue(File(files, "catalogue.json"), File(files, "library"), onReadError = {
                 android.util.Log.w("AvoskaEngine", "Could not read the file catalogue", it)
-            }),
+            }, onWriteError = {
+                android.util.Log.w("AvoskaEngine", "Could not write the file catalogue yet", it)
+            }, onWritten = DebugHooks.engineTrace::catalogueWritten, beforeRead = { bringMovedFilesBack(BridgeProcess, home) }),
             decisions = decisions,
             transferHost = checkNotNull(host),
             userHolds = settings.userHolds(),

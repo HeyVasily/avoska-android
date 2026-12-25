@@ -23,7 +23,7 @@ import app.avoska.engine.Decision
 import app.avoska.engine.IndexedFile
 import app.avoska.engine.PhoneChange
 import app.avoska.engine.PhoneChanges
-import app.avoska.engine.RemoteEntry
+import app.avoska.engine.RemoteIndex
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.SharedFolder
@@ -132,7 +132,7 @@ class ShareTargetTest {
         override fun stop() = Unit
         override fun isRunning() = false
         override fun failure() = ""
-        override fun globalTree(folderId: String): List<RemoteEntry> = emptyList()
+        override fun readIndex(folderId: String, known: String?) = RemoteIndex("empty", emptyList()).takeUnless { it.revision == known }
         override fun globalFiles(folderId: String, names: List<String>): List<IndexedFile> = emptyList()
         override fun startDownload(folderId: String, names: List<String>, target: File): String = throw IOException("not here")
         override fun downloadProgress(id: String): TransferProgress = throw IOException("not here")

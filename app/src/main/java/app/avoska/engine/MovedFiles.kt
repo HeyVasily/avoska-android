@@ -7,8 +7,9 @@ import java.io.File
 
 /**
  * Brings back to the library the files that a deletion cut short left in Syncthing's folders. A
- * deletion moves its files there for Syncthing's scan. This runs before the [Catalogue] is read,
- * which drops the row of a missing file. With a file that cannot go back, or a journal that
+ * deletion moves its files there for Syncthing's scan. This runs right before the [Catalogue] is
+ * read, which drops the row of a missing file, and off the main thread, since a file that a computer
+ * changed meanwhile is read whole. With a file that cannot go back, or a journal that
  * cannot be read, the app starts all the same, and the next start tries again; until then the bridge
  * starts no Syncthing. It also runs after each session, for a change whose end failed. A file that
  * computers deleted or replaced meanwhile does not come back.

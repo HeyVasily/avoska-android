@@ -43,6 +43,7 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -709,6 +710,16 @@ class EngineRunTest {
         }
 
         @Volatile var readable = true
+        /** Events about the folder to report, each with the number of events lost before it. */
+        val events = LinkedBlockingQueue<Pair<String, Int>>()
+        /** The files of the index; others are absent from it, except [deleted] ones. Null: [A] and [B]. */
+        @Volatile var files: List<String>? = null
+        /** Runs in each read of the index, with the revision the engine knows. */
+        @Volatile var onRead: (String?) -> Unit = {}
+        /** Runs when a download is asked for. */
+        @Volatile var onDownload: () -> Unit = {}
+        /** Reads that returned a list, not those that found it unchanged. */
+        val lists = AtomicInteger()
         /** Files a computer has deleted. */
         @Volatile var deleted = emptySet<String>()
         /** Files whose index entry says nothing about a file. */
@@ -727,6 +738,10 @@ class EngineRunTest {
         fun newConfiguration() {
             configurations.incrementAndGet()
         }
+        /** Whether the connection is in Syncthing's answer; events report it in any case. */
+        @Volatile var answersConnected = true
+        /** Runs once, before the next answer about connections is sent. */
+        @Volatile var beforeAnswer: (() -> Unit)? = null
         val starts = CopyOnWriteArrayList<String>()
         /** Sessions whose first events the engine handled: the connection, and the list if one came. */
         val connections = MutableStateFlow(0)
@@ -794,7 +809,12 @@ class EngineRunTest {
                     }
                 }
                 "/rest/db/completion" -> """{"completion":100,"remoteState":"$remoteState"}"""
-                "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":true,"isLocal":true}}}"""
+                "/rest/system/connections" -> """{"connections":{"$PEER":{"connected":$answersConnected,"isLocal":true}}}""".also {
+                    beforeAnswer?.let { run ->
+                        beforeAnswer = null
+                        run()
+                    }
+                }
                 "/rest/events" -> if (url.queryParameter("since") == "0") {
                     val list = """,{"id":2,"type":"ClusterConfigReceived","data":{"device":"$PEER"}}"""
                     val close = """,{"id":2,"type":"DeviceDisconnected","data":{"id":"$PEER","error":"EOF"}}"""
@@ -808,9 +828,16 @@ class EngineRunTest {
                         connected.countDown()
                         connections.value++
                     }
-                    Thread.sleep(100)
-                    val since = checkNotNull(url.queryParameter("since")).toInt()
-                    if (configurations.getAndUpdate { maxOf(it - 1, 0) } > 0) """[{"id":${since + 1},"type":"ClusterConfigReceived","data":{"device":"$PEER"}}]""" else "[]"
+                    val since = url.queryParameter("since")!!.toLong()
+                    val event = events.poll(100, TimeUnit.MILLISECONDS)
+                    if (event != null) {
+                        val (type, lost) = event
+                        """[{"id":${since + 1 + lost},"type":"$type","data":${if (type == "Failure") "\"different encryption passwords used\"" else """{"folder":"$FOLDER"}"""}}]"""
+                    } else if (configurations.getAndUpdate { maxOf(it - 1, 0) } > 0) {
+                        """[{"id":${since + 1},"type":"ClusterConfigReceived","data":{"device":"$PEER"}}]"""
+                    } else {
+                        "[]"
+                    }
                 }
                 else -> if (url.encodedPath.startsWith("/rest/config/folders/")) folder(chain.request()).toString() else "{}"
             }
@@ -854,23 +881,28 @@ class EngineRunTest {
             journal += "stop $deviceId"
         }
         val broughtBack = AtomicInteger()
+        /** Runs when the files of a deletion are to come back. */
+        @Volatile var onRestore: () -> Unit = {}
         override fun restoreMoved(home: File) {
             check(!running) { "Syncthing is running" }
             broughtBack.incrementAndGet()
+            onRestore()
         }
         override fun isRunning() = running
         override fun failure() = ""
         override fun validateNetwork(networkJson: String): String? = null
-        override fun globalTree(folderId: String): List<RemoteEntry> {
+        override fun readIndex(folderId: String, known: String?): RemoteIndex? {
             if (!readable) throw IOException("index not readable")
-            return (listOf(A, B) - deleted).map { RemoteEntry(it, false, fileSize, 0) }
+            onRead(known)
+            return remoteIndex((files ?: listOf(A, B) - deleted).map { RemoteEntry(it, false, fileSize, 0) }, known)?.also { lists.incrementAndGet() }
         }
 
         override fun globalFiles(folderId: String, names: List<String>) =
             names.map {
-                when (it) {
-                    in deleted -> IndexedFile(it, IndexState.DELETED)
-                    in unknown -> IndexedFile(it, IndexState.OTHER)
+                when {
+                    it in deleted -> IndexedFile(it, IndexState.DELETED)
+                    it in unknown -> IndexedFile(it, IndexState.OTHER)
+                    files?.contains(it) == false -> IndexedFile(it, IndexState.ABSENT)
                     else -> IndexedFile(it, IndexState.FILE, identity(it))
                 }
             }
@@ -889,6 +921,7 @@ class EngineRunTest {
 
         override fun startDownload(folderId: String, names: List<String>, target: File): String {
             batch = names
+            onDownload()
             downloads += starts.size
             failDownload?.let {
                 it.await(30, TimeUnit.SECONDS)

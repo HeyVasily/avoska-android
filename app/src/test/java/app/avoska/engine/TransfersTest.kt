@@ -47,6 +47,23 @@ class TransfersTest {
         assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
     }
 
+    /** A kill can come at any time, and the whole catalogue is too large to write each second. */
+    @Test
+    fun finishedFilesAreSavedEachSecondAndTheCatalogueOnceAtTheEnd() = runTest {
+        val refs = (0..<20).map { FileRef("first", "file $it") }
+        val f = fixture(*refs.toTypedArray())
+        for (done in 1..refs.size) {
+            f.backend.terminal += TransferProgress(if (done == refs.size) "completed" else "running", files = refs.mapIndexed { n, ref ->
+                TransferFileProgress(ref.path, 10, 10, n < done, "hash", "time", "version")
+            })
+        }
+        f.transfers.request(SYNC)
+        assertEquals(TransferResult.Finished(20), f.transfers.run(SYNC))
+        assertEquals(refs.toSet(), f.backend.catalogue)
+        assertEquals((1..20).toList(), f.backend.saves)
+        assertEquals(1, f.backend.cleanup.count { it == "flush" })
+    }
+
     @Test
     fun pauseResumeAndStopReleaseBeforePublishingOutcomeAndSuppressUpdates() = runTest {
         val f = fixture(ONE)
@@ -2660,6 +2677,11 @@ class TransfersTest {
             discarded += folderId
         }
 
+        /** The files recorded at each save. */
+        val saves = mutableListOf<Int>()
+        override suspend fun saveCompleted() {
+            saves += catalogue.size
+        }
         override suspend fun flush() {
             cleanup += "flush"
         }

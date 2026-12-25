@@ -295,7 +295,7 @@ class RenamesTest {
                 override fun validateNetwork(networkJson: String): String? = null
                 override fun stop() = Unit
                 override fun failure() = ""
-                override fun globalTree(folderId: String): List<RemoteEntry> = tree()
+                override fun readIndex(folderId: String, known: String?) = remoteIndex(tree(), known)
                 override fun startDownload(folderId: String, names: List<String>, target: File): String = throw IOException("not here")
                 override fun downloadProgress(id: String): TransferProgress = throw IOException("not here")
                 override fun cancelDownload(id: String) = Unit

@@ -95,13 +95,14 @@ object Reconciler {
             .groupBy { it.blocksHash to it.size }.mapValues { (_, files) -> files.toMutableSet() }
         val moves = mutableListOf<LocalMove>()
         val pending = mutableListOf<RemoteEntry>()
+        val isKept = SelectionStore.keeper(rules)
         for (entry in tree.filterNot { it.isDirectory }.sortedBy { it.path }) {
             val path = entry.path
             if (path in tombstones || local[path] == LocalCopy.CURRENT || path in guarded) continue
             val remote = indexed[path]
             if (remote != null && remote.state != IndexState.FILE) continue
 
-            val kept = SelectionStore.isKept(rules, path)
+            val kept = isKept(path)
             val identity = remote?.identity
             if (identity != null && path !in active) {
                 val matching = sources[identity.blocksHash to identity.size]
@@ -136,6 +137,12 @@ internal fun reconcileFolder(
     cleanup: Boolean,
     /** Paths of unfinished changes from the phone; null when they are unknown, which turns the cleanup off. */
     guarded: Set<String>? = emptySet(),
+    /**
+     * The whole list at the present state of the index. Asked before a cleanup deletes a copy, since
+     * the file may be under another name there; [tree] can be older then. It throws rather than
+     * return part of the list.
+     */
+    current: () -> List<RemoteEntry> = { tree },
     lookup: (List<String>) -> List<IndexedFile>,
 ): Reconciliation {
     val held = catalogue.entries(folderId)
@@ -144,11 +151,19 @@ internal fun reconcileFolder(
     val indexed = lookup((held.keys + unresolved + selection.pendingSelects(folderId)).distinct()).associateBy { it.name }
     selection.resolveCancellations(folderId) { Cancellation.resolve(it.name, indexed[it.name], held, indexed) }
     selection.resolveSelects(folderId, indexed)
-    val candidates = Reconciler.matchCandidates(tree, held.filterKeys { it !in guarded.orEmpty() }, indexed, active + guarded.orEmpty())
+    val removes = cleanup && guarded != null && held.keys.any { it !in guarded && indexed[it]?.state == IndexState.DELETED }
+    val listed = if (removes) current() else tree
+    val candidates = Reconciler.matchCandidates(listed, held.filterKeys { it !in guarded.orEmpty() }, indexed, active + guarded.orEmpty())
     val matches = if (candidates.isEmpty()) emptyMap() else lookup(candidates).associateBy { it.name }
     val result = Reconciler.plan(
-        tree, held, indexed + matches, selection.snapshot(folderId), active, selection.cancellations(folderId), guarded.orEmpty(),
+        listed, held, indexed + matches, selection.snapshot(folderId), active, selection.cancellations(folderId), guarded.orEmpty(),
     ).copy(selects = selection.pendingSelects(folderId))
-    catalogue.apply(folderId, result, selection, cleanup && guarded != null)
-    return result
+    val waiting = catalogue.apply(folderId, result, selection, cleanup && guarded != null).map { it.to.name }.toSet()
+    if (waiting.isEmpty()) return result
+    // Not on the phone under their new names yet; those kept by their own rule are still to come.
+    val carried = result.moves.filter { it.carry }.map { it.to.name }.toSet()
+    return result.copy(
+        local = result.local - waiting + waiting.filter { it in held }.associateWith { LocalCopy.OUTDATED },
+        pending = result.pending + listed.filter { it.path in waiting && it.path !in carried },
+    )
 }

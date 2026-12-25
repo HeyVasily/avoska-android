@@ -35,6 +35,19 @@ class SelectionStoreTest {
     }
 
     @Test
+    fun manyPathsAreDecidedAsOneByOne() {
+        val paths = listOf("", "a.mkv", "Series", "Series/1.mkv", "Series/2.mkv", "Series/Season 2", "Series/Season 2/1.mkv", "Series 2/x.mkv")
+        for (rules in listOf(
+            emptyMap(), mapOf("" to true), mapOf("" to true, "Series" to false, "Series/Season 2" to true),
+            mapOf("Series" to true, "Series/2.mkv" to false, "Series/Season 2" to false), mapOf("Series/Season 2/1.mkv" to true),
+        )) {
+            val expected = paths.map { SelectionStore.isKept(rules, it) }
+            assertEquals("$rules", expected, paths.map(SelectionStore.keeper(rules)))
+            assertEquals("$rules", expected.reversed(), paths.reversed().map(SelectionStore.keeper(rules)))
+        }
+    }
+
+    @Test
     fun aFileInsideAKeptFolderCanBeLeftOutAndBackIn() {
         val s = store()
         s.set("media", "Series", true)
