@@ -43,7 +43,7 @@ def bridge_licenses(build, modules, cache, goroot, app_version):
     go_license = (goroot / "LICENSE").read_text()
     app_texts = [(ROOT / "LICENSE").read_text()]
     app_licenses, app_credits = supplemental_notices(notices.get(ENGINE, {}), app_texts, go_license)
-    yield entry("app.avoska", app_version, sorted({"MIT"} | app_licenses),
+    yield entry("app.avoska", app_version, sorted({"MPL-2.0"} | app_licenses),
                 app_texts + app_credits, name="Avoska")
     reviewed = json.loads((DATA / "go.json").read_text())
     attribution_sources = json.loads((DATA / "go-attribution.json").read_text())

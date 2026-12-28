@@ -64,4 +64,4 @@ The build needs a JDK, the Android SDK, Go and NDK r30. [docs/ci.md](docs/ci.md)
 - [Syncthing apps for Android](docs/comparison.md): what each one does, with sources.
 - [Verification](docs/verification.md) and [tasks](docs/tasks/): how changes are tested and what is open.
 
-Avoska is an independent project built on [Syncthing](https://syncthing.net), which it bundles under the MPL-2.0. [MIT license](LICENSE).
+Avoska is an independent project built on [Syncthing](https://syncthing.net), which it bundles under the MPL-2.0. Avoska is licensed under the [MPL-2.0](LICENSE) too.
