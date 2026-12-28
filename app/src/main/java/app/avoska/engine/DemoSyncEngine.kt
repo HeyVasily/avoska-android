@@ -64,6 +64,15 @@ data class DemoState(
     val pairingDevices: Set<String> = emptySet(),
     /** When a computer last confirmed each folder's list, while none of its computers is connected. */
     val listConfirmed: Map<String, Long> = emptyMap(),
+    /** The current network's level and what waits on it, as the network levels decide; scenes set them. */
+    val network: NetworkLevel? = NetworkLevel.WIFI,
+    val networkWaits: Map<TransferClass, NetworkWait> = emptyMap(),
+    /** Changes from the phone waiting to be sent, as a scene shows them. */
+    val queuedChanges: Int = 0,
+    /** The size of the new files among [queuedChanges]. */
+    val queuedSendBytes: Long = 0,
+    /** How many of [queuedChanges] failed. */
+    val failedChanges: Int = 0,
 )
 
 /**
@@ -277,6 +286,13 @@ class DemoSyncEngine(
         true
     }
 
+    override suspend fun renameDevice(deviceId: String, name: String): Boolean = synchronized(lock) {
+        if (state.value.offline || state.value.devices.none { it.id == deviceId }) return@synchronized false
+        val saved = computerName(name).ifEmpty { DemoData.initialState().devices.find { it.id == deviceId }?.name }
+        mutate { s -> s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(name = saved) else it }) }
+        true
+    }
+
     override suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean = synchronized(lock) {
         val device = state.value.devices.firstOrNull { it.id == deviceId }
         if (state.value.offline || device == null || (enabled && device.untrusted)) return@synchronized false
@@ -290,9 +306,10 @@ class DemoSyncEngine(
 
     override suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult = synchronized(lock) {
         val s = state.value
-        if (s.offline || s.folders.isNotEmpty() || offer.folderId in s.removedFolders ||
-            s.devices.none { it.id == offer.deviceId && it.connected && !it.untrusted } ||
-            offer.remoteEncrypted || offer.receiveEncrypted || s.offers.singleOrNull { it.deviceId == offer.deviceId } != offer
+        val folder = s.folders.firstOrNull { it.id == offer.folderId }
+        val device = s.devices.firstOrNull { it.id == offer.deviceId && it.connected }
+        if (s.offline || device == null || offer !in s.offers ||
+            askedBecause(offer, device.untrusted, s.removedFolders, folder?.let { s.inUse(it.id) }, s.folders.size) != null
         ) {
             val observed = mutableStatus.value
             // The demo can publish its fresh observation immediately while holding the lock.
@@ -336,6 +353,11 @@ class DemoSyncEngine(
         return CompletableDeferred(shared)
     }
 
+    override suspend fun folderPasswords(): Map<String, Map<String, String>>? = status.value
+        .takeUnless { it.connection == Connection.Disabled }
+        ?.folders?.filter { it.passwordDeviceIds.isNotEmpty() }
+        ?.associate { f -> f.id to f.passwordDeviceIds.associateWith { "demo" } }
+
     /** Like the real engine, a saved password leaves the device's trust as it is. */
     private fun DemoState.withPassword(folderId: String, deviceId: String) = copy(
         folders = folders.map { if (it.id == folderId) it.copy(passwordDeviceIds = it.passwordDeviceIds + deviceId) else it },
@@ -358,7 +380,24 @@ class DemoSyncEngine(
         s.copy(devices = s.devices.map { if (it.id == deviceId) it.copy(password = problem) else it })
     }
 
-    override fun ignoreFolder(offer: FolderOffer) = mutate { s -> s.copy(offers = s.offers - offer) }
+    override fun ignoreFolder(offer: FolderOffer) = mutate { s ->
+        s.copy(offers = s.offers - offer, devices = s.devices.map {
+            if (it.id != offer.deviceId) it
+            else it.copy(ignoredFolders = it.ignoredFolders.filter { f -> f.id != offer.folderId } + IgnoredFolder(offer.folderId, offer.label))
+        })
+    }
+
+    override suspend fun stopIgnoringFolder(deviceId: String, folderId: String): Boolean = synchronized(lock) {
+        val ignored = state.value.devices.firstOrNull { it.id == deviceId }?.ignoredFolders?.firstOrNull { it.id == folderId }
+        if (state.value.offline || ignored == null) return@synchronized false
+        mutate { s ->
+            s.copy(
+                offers = s.offers + FolderOffer(folderId, ignored.label, deviceId),
+                devices = s.devices.map { if (it.id == deviceId) it.copy(ignoredFolders = it.ignoredFolders - ignored) else it },
+            )
+        }
+        true
+    }
 
     /** Simulation: finishes connecting, and new devices connect and offer a folder. */
     fun connectPendingDevices() = mutate { s ->
@@ -393,6 +432,17 @@ class DemoSyncEngine(
 
     /** Simulation: starts over from [initial], as a new engine would (debug store scenes). */
     fun reset(initial: DemoState) = mutate { initial }
+
+    /** Shows [level] as the current network, with [waits] for the classes the levels keep off it. */
+    fun showNetwork(
+        level: NetworkLevel?,
+        waits: Map<TransferClass, NetworkWait>,
+        queuedChanges: Int = 0,
+        failure: SyncFailure? = null,
+        queuedSendBytes: Long = 0,
+    ) = mutate {
+        it.copy(network = level, networkWaits = waits, queuedChanges = queuedChanges, failure = failure, queuedSendBytes = queuedSendBytes)
+    }
 
     /** Simulation: an index arrives, with any entries supplied by the peer. */
     fun receiveIndex(folderId: String, files: List<DemoFile> = emptyList()) = mutate { s ->
@@ -500,6 +550,12 @@ class DemoSyncEngine(
         copying.value = copying.value + (id to CopyProgress(0, change.size, failed = true, folderId = change.folderId, path = change.to.orEmpty()))
     }
 
+    /** Simulation: every queued change of [path] failed with [problem] and waits for another try. */
+    fun failChange(path: String, problem: ChangeProblem) {
+        changes.value = changes.value.map { if (path in it.paths) it.copy(failures = 1, problem = problem) else it }
+        mutate { it.copy(queuedChanges = changes.value.size, failedChanges = changes.value.count { change -> change.failures > 0 }) }
+    }
+
     /** Simulation: a Sync that is sending the queued changes from the phone, before any download. */
     fun sendChanges() = mutate { s ->
         s.copy(active = DemoRun(SyncKind.SYNC, emptyList(), paused = false, id = ++lastRunId, changesLeft = changes.value.size))
@@ -522,6 +578,16 @@ class DemoSyncEngine(
             s.copy(partial = s.partial + (current.ref to received))
         }
         next.copy(freeBytes = s.freeBytes - used).finishRunsWithoutWork()
+    }
+
+    private val lost = MutableStateFlow(false)
+    override val selectionLost: StateFlow<Boolean> = lost.asStateFlow()
+
+    fun loseSelection() { lost.value = true }
+
+    override suspend fun confirmSelection(): Boolean {
+        lost.value = false
+        return true
     }
 
     private fun mutate(transform: (DemoState) -> DemoState) {
@@ -564,6 +630,9 @@ class DemoSyncEngine(
         const val PAIRING_DELAY_MILLIS = 3_000L
     }
 }
+
+private fun DemoState.inUse(folderId: String): Boolean =
+    files.values.any { it.ref.folderId == folderId && (it.keep || it.local != LocalCopy.NONE) }
 
 private val DemoState.canDownload: Boolean
     get() = !offline && !connecting && devices.any { it.connected }
@@ -627,7 +696,7 @@ private fun DemoState.toStatus(): EngineStatus {
         devices = if (offline) devices.map { it.copy(connected = false) } else devices,
         folders = folders.map { folder ->
             val current = !offline && !connecting && devices.any { it.connected && it.id in folder.deviceIds }
-            folder.copy(listCurrent = current, listConfirmedMillis = listConfirmed[folder.id])
+            folder.copy(listCurrent = current, listConfirmedMillis = listConfirmed[folder.id], inUse = inUse(folder.id))
         },
         pendingOffers = offers,
         pendingDevices = if (offline) emptyList() else pendingDevices,
@@ -652,6 +721,14 @@ private fun DemoState.toStatus(): EngineStatus {
         pendingBytes = files.values.filter { it.needsDownload }.sumOf { it.sizeBytes - (partial[it.ref] ?: 0L) },
         onDeviceBytes = files.values.filter { it.local != LocalCopy.NONE }.sumOf { it.sizeBytes },
         freeBytes = freeBytes,
+        networkWaits = networkWaits,
+        network = network,
+        queuedChanges = queuedChanges,
+        failedChanges = failedChanges,
+        waitingChanges = if (TransferClass.CHANGES in networkWaits) queuedChanges else 0,
+        waitingSendBytes = if (TransferClass.CHANGES in networkWaits) queuedSendBytes else 0,
+        waitingBytes = files.values.filter { it.needsDownload }
+            .filter { classOf(it.sizeBytes, SyncLevels.DEFAULT_LARGE_BYTES) in networkWaits }.sumOf { it.sizeBytes },
     )
 }
 

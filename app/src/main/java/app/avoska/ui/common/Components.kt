@@ -4,9 +4,11 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -17,31 +19,44 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.avoska.R
 import app.avoska.ui.theme.LocalStatusColors
 
-/** Puts the actions below the text when they need more than the available width. */
+/**
+ * Puts the actions below the text when they need more than the available width. [textPadding] is above
+ * and below the text; buttons under it bring their own space, so they follow at once. [textEnd] is after
+ * the text when nothing is beside it.
+ */
 @Composable
 internal fun TextAndActions(
     text: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    textPadding: Dp = 0.dp,
+    textEnd: Dp = 0.dp,
     actions: @Composable () -> Unit,
 ) {
     Layout(
@@ -58,13 +73,15 @@ internal fun TextAndActions(
         val actionRow = buttons.measure(loose)
         val inlineWidth = width - actionRow.width - gap
         val stacked = buttonsWidth > width || text.maxIntrinsicWidth(Constraints.Infinity) > inlineWidth
-        val labels = text.measure(loose.copy(maxWidth = if (stacked) width else inlineWidth))
-        val height = if (stacked) labels.height + gap + actionRow.height else maxOf(labels.height, actionRow.height)
+        val padding = textPadding.roundToPx()
+        val labels = text.measure(loose.copy(maxWidth = if (stacked) width - textEnd.roundToPx() else inlineWidth))
+        val actionsTop = padding + labels.height + if (padding > 0) 0 else gap
+        val height = if (stacked) actionsTop + actionRow.height else maxOf(labels.height + 2 * padding, actionRow.height)
         layout(width, height) {
-            labels.placeRelative(0, if (stacked) 0 else (height - labels.height) / 2)
+            labels.placeRelative(0, if (stacked) padding else (height - labels.height) / 2)
             actionRow.placeRelative(
                 width - actionRow.width,
-                if (stacked) labels.height + gap else (height - actionRow.height) / 2,
+                if (stacked) actionsTop else (height - actionRow.height) / 2,
             )
         }
     }
@@ -77,32 +94,37 @@ fun AppTopBar(
     title: String,
     onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    subtitle: String? = null,
-    subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    onSubtitleClick: (() -> Unit)? = null,
-    /** Follows [subtitle] after a separator, in the secondary text colour. */
-    subtitleSuffix: String? = null,
+    /** Under the title, inside its touch target. */
+    subtitle: (@Composable ColumnScope.() -> Unit)? = null,
+    /** A tap on the title and what is under it; [titleClickLabel] says what it does. */
+    onTitleClick: (() -> Unit)? = null,
+    titleClickLabel: String? = null,
+    /** Keeps the title on one line: smaller when it needs that, then cut short. */
+    titleOnOneLine: Boolean = false,
     actions: @Composable () -> Unit = {},
 ) {
+    // The bar gives its title no more than its height, and three lines are higher from 1.15 times the text size.
+    val density = LocalDensity.current
+    var titleHeight by remember { mutableStateOf(0.dp) }
     TopAppBar(
         modifier = modifier,
+        expandedHeight = maxOf(TopAppBarDefaults.TopAppBarExpandedHeight, titleHeight),
         title = {
-            Column {
-                Text(title, style = MaterialTheme.typography.titleLarge)
-                if (subtitle != null) {
-                    val separator = stringResource(R.string.separator)
-                    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
-                    Text(
-                        buildAnnotatedString {
-                            append(subtitle)
-                            if (subtitleSuffix != null) withStyle(SpanStyle(color = secondary)) { append(separator + subtitleSuffix) }
-                        },
-                        modifier = if (onSubtitleClick != null) Modifier.clickable(onClick = onSubtitleClick) else Modifier,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        color = subtitleColor,
-                    )
-                }
+            val whole = Modifier.wrapContentHeight(unbounded = true).onSizeChanged { titleHeight = with(density) { it.height.toDp() } }
+            Column(
+                if (onTitleClick == null) whole
+                else whole.heightIn(min = 48.dp).clickable(onClickLabel = titleClickLabel, role = Role.Button, onClick = onTitleClick),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                val style = MaterialTheme.typography.titleLarge
+                Text(
+                    title,
+                    style = style,
+                    autoSize = if (titleOnOneLine) TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = style.fontSize) else null,
+                    maxLines = if (titleOnOneLine) 1 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                subtitle?.invoke(this)
             }
         },
         navigationIcon = {
@@ -116,6 +138,13 @@ fun AppTopBar(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
     )
 }
+
+/**
+ * Whether the text is so large that Files is laid out to leave room for its list on a small screen:
+ * from 1.5 times the usual size.
+ */
+@Composable
+internal fun isLargeText(): Boolean = LocalDensity.current.fontScale >= 1.5f
 
 /** The gear that opens Settings, at the end of a top bar. */
 @Composable

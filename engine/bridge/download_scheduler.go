@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/syncthing/syncthing/lib/protocol"
@@ -21,6 +22,7 @@ const (
 	peerRequests    = 8
 	peerBytes       = 2 * protocol.MaxBlockSize
 	hedgeAfter      = 30 * time.Second
+	lostAfter       = 4 * hedgeAfter
 	peerRetryDelay  = 250 * time.Millisecond
 	maxPeerFailures = 2
 	flushBatch      = 8
@@ -51,12 +53,59 @@ type peerWindow struct {
 	requests  int
 	bytes     int
 	coolUntil time.Time
+	// Requests without a reply, and since when the peer owes one: a request
+	// starts the clock and only a delivery stops it, so errors do not.
+	unanswered int
+	owesSince  time.Time
+	contactAt  time.Time // The last request or reply.
 }
 
 func (p *peerWindow) allows(size int, now time.Time) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.requests < peerRequests && p.bytes+size <= peerBytes && !now.Before(p.coolUntil)
+}
+
+// stalled reports a peer that was asked and delivered nothing for hedgeAfter.
+func (p *peerWindow) stalled(now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.owesSince.IsZero() && now.Sub(p.owesSince) >= hedgeAfter && !p.rested(now)
+}
+
+// rested reports a peer nobody asked for a while: its old silence says nothing
+// about it now. A peer that still holds reads rests longer, and only with room
+// for another block, so that a preferred peer can always be asked.
+func (p *peerWindow) rested(now time.Time) bool {
+	quiet := now.Sub(p.contactAt)
+	if p.unanswered == 0 {
+		return quiet >= hedgeAfter
+	}
+	return quiet >= lostAfter && p.requests < peerRequests && p.bytes+protocol.MaxBlockSize <= peerBytes
+}
+
+func (p *peerWindow) asked(now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.owesSince.IsZero() || p.rested(now) {
+		p.owesSince = now
+	}
+	p.unanswered++
+	p.contactAt = now
+}
+
+func (p *peerWindow) answered(delivered bool, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.unanswered--
+	p.contactAt = now
+	if !delivered {
+		return
+	}
+	p.owesSince = time.Time{}
+	if p.unanswered > 0 {
+		p.owesSince = now
+	}
 }
 
 func (p *peerWindow) outstandingBytes() int {
@@ -81,6 +130,13 @@ type downloadSession struct {
 	// devices, when set, are the only providers: those configured when a
 	// local-only session started.
 	devices map[protocol.DeviceID]bool
+	// nearby holds the devices connected over a local network.
+	nearby atomic.Pointer[map[protocol.DeviceID]bool]
+}
+
+func (s *downloadSession) isNearby(id protocol.DeviceID) bool {
+	nearby := s.nearby.Load()
+	return nearby != nil && (*nearby)[id]
 }
 
 func (s *downloadSession) peer(id protocol.DeviceID) *peerWindow {
@@ -410,9 +466,39 @@ func (s *downloadScheduler) mayHaveLocalCopy(f *scheduledFile) bool {
 	return !errors.Is(partErr, fs.ErrNotExist) || !errors.Is(dstErr, fs.ErrNotExist)
 }
 
+// preferred reports a provider on a local network that delivers. While a file
+// has one, other providers serve only the blocks it cannot.
+func (s *downloadScheduler) preferred(id protocol.DeviceID, now time.Time) bool {
+	return s.job.session.isNearby(id) && !s.peers[id].stalled(now)
+}
+
+// mayServe reports whether peer may read block i: it is eligible, and either
+// preferred itself or no preferred provider can read the block or is reading
+// it. A read older than lostAfter no longer counts, since its reply may be lost.
+func (s *downloadScheduler) mayServe(f *scheduledFile, peer protocol.DeviceID, i int, now time.Time) bool {
+	if !f.eligible(peer, i) {
+		return false
+	}
+	if s.preferred(peer, now) {
+		return true
+	}
+	for _, read := range f.reads[i] {
+		if now.Sub(read.sentAt) < lostAfter && s.preferred(read.peer, now) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(f.providers, func(id protocol.DeviceID) bool {
+		return s.preferred(id, now) && f.eligible(id, i)
+	})
+}
+
 func (s *downloadScheduler) hasFreeProvider(f *scheduledFile, now time.Time) bool {
+	// Without reads or failures mayServe gives every block to a preferred provider,
+	// so a full one ends the search before it walks the blocks.
+	onlyPreferred := len(f.reads) == 0 && len(f.failures) == 0 &&
+		slices.ContainsFunc(f.providers, func(id protocol.DeviceID) bool { return s.preferred(id, now) })
 	for _, id := range f.providers {
-		if s.peers[id].allows(1, now) {
+		if s.peers[id].allows(1, now) && (!onlyPreferred || s.preferred(id, now)) {
 			return true
 		}
 	}
@@ -434,7 +520,7 @@ func (s *downloadScheduler) reserve(f *scheduledFile, now time.Time) bool {
 		r := openReservation{peer: peer}
 		for k, b := range f.info.Blocks[i:] {
 			index := i + k
-			if b.Size == 0 || !f.wanted(index, now, false) || !f.eligible(peer, index) {
+			if b.Size == 0 || !f.wanted(index, now, false) || !s.mayServe(f, peer, index, now) {
 				continue
 			}
 			if !p.allows(b.Size, now) {
@@ -576,7 +662,7 @@ func (s *downloadScheduler) bestPeer(f *scheduledFile, i int, now time.Time) (pr
 	var bestBytes int
 	for _, id := range f.providers {
 		p := s.peers[id]
-		if p.allows(f.info.Blocks[i].Size, now) && f.eligible(id, i) {
+		if p.allows(f.info.Blocks[i].Size, now) && s.mayServe(f, id, i, now) {
 			if bytes := p.outstandingBytes(); best == nil || bytes < bestBytes {
 				peer, best, bestBytes = id, p, bytes
 			}
@@ -608,6 +694,7 @@ func (s *downloadScheduler) request(index, i int, peer protocol.DeviceID, now ti
 	req := &blockRead{file: index, block: i, peer: peer, sentAt: now}
 	f.reads[i] = append(f.reads[i], req)
 	p := s.peers[peer]
+	p.asked(now)
 	p.add(1, block.Size)
 	s.releaseLocal(f)
 	// BEP has no cancellation message. Read on the session context so an
@@ -617,6 +704,7 @@ func (s *downloadScheduler) request(index, i int, peer protocol.DeviceID, now ti
 	session.reads.Go(func() {
 		event := downloadEvent{kind: replied, file: index, reply: receivedBlock{read: req}}
 		event.reply.data, event.transport, event.err = readVerifiedBlock(session.ctx, in, peer, folder, name, i, block)
+		p.answered(event.err == nil, time.Now())
 		select {
 		case events <- event:
 		case <-jobDone:
@@ -736,7 +824,7 @@ func (s *downloadScheduler) recordOpened(event downloadEvent, now time.Time) err
 			if r.requests == 0 {
 				break
 			}
-			if !f.wanted(i, now, false) || !f.eligible(r.peer, i) ||
+			if !f.wanted(i, now, false) || !s.mayServe(f, r.peer, i, now) ||
 				block.Size > r.bytes || !p.allows(block.Size, now) {
 				continue
 			}

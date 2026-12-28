@@ -1,0 +1,214 @@
+name: Exploratory
+
+# Searches for defects no test names yet (docs/verification.md, "Exploratory checks"): the bridge's
+# tests under Go's race detector, its fuzz targets, and every debug scene plus a random walk of the
+# app on an emulator. Nightly when the default branch has changed, and on demand. Not required for
+# pull requests. A nightly failure gets one issue per signature (docs/ci.md, "Exploratory").
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      check:
+        description: What to run
+        type: choice
+        options:
+          - all
+          - race
+          - fuzz
+          - walk
+        default: all
+      fuzz-time:
+        description: Minutes for each fuzz target (1 to 60)
+        type: number
+        default: 5
+      walk-minutes:
+        description: Minutes of the random walk (0 to 25)
+        type: number
+        default: 10
+      seed:
+        description: Replay the walk with this seed; empty for a new one
+        type: string
+        default: ''
+      episode:
+        description: Replay only this episode of the seed
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan the runs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      check: ${{ steps.plan.outputs.check }}
+      fuzz-time: ${{ steps.plan.outputs.fuzz-time }}
+      walk: ${{ steps.plan.outputs.walk }}
+    steps:
+      - name: Choose the runs
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK: ${{ inputs.check || 'all' }}
+          FUZZ_TIME: ${{ inputs.fuzz-time || '5' }}
+          MINUTES: ${{ inputs.walk-minutes }}
+          SEED: ${{ inputs.seed }}
+          EPISODE: ${{ inputs.episode }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          number() { # number NAME VALUE MIN MAX
+            if ! [[ "$2" =~ ^[0-9]{1,9}$ ]] || [ "$2" -lt "$3" ] || [ "$2" -gt "$4" ]; then
+              echo "::error::$1 must be a number from $3 to $4, not '$2'"
+              exit 1
+            fi
+          }
+          number fuzz-time "$FUZZ_TIME" 1 60
+          number walk-minutes "${MINUTES:=10}" 0 25
+          walk="--minutes $MINUTES"
+          if [ -n "$SEED" ]; then number seed "$SEED" 0 999999999; walk+=" --seed $SEED"; fi
+          if [ -n "$EPISODE" ]; then number episode "$EPISODE" 1 999; walk+=" --episode $EPISODE --scenes none"; fi
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            last="$(gh api "repos/$REPO/actions/workflows/exploratory.yml/runs?event=schedule&branch=$DEFAULT_BRANCH&per_page=20" \
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status == \"completed\" and .conclusion != \"cancelled\")][0].head_sha // \"\"")"
+            if [ "$last" = "$SHA" ]; then
+              echo "$DEFAULT_BRANCH is at $SHA, as at the last completed scheduled run: nothing to run"
+              CHECK=none
+            fi
+          fi
+          printf 'check=%s\nfuzz-time=%sm\nwalk=%s\n' "$CHECK" "$FUZZ_TIME" "$walk" | tee -a "$GITHUB_OUTPUT"
+
+  race:
+    name: Exploratory (race)
+    needs: plan
+    if: needs.plan.outputs.check == 'all' || needs.plan.outputs.check == 'race'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          # The second path keeps this cache, built with the race detector, apart from the others.
+          cache-dependency-path: |
+            engine/go.sum
+            dev/explore/findings.py
+      # The tests run in a loopback-only network namespace, which Ubuntu 24.04 denies by default.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Bridge tests in random order under the race detector
+        run: bash dev/test-engine.sh --race
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exploratory-race-${{ github.run_attempt }}
+          path: |
+            .build/engine/race.log
+            .build/engine/race.verdict.json
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: ignore
+
+  fuzz:
+    name: Exploratory (fuzz)
+    needs: plan
+    if: needs.plan.outputs.check == 'all' || needs.plan.outputs.check == 'fuzz'
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 240 || 40 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: |
+            engine/go.sum
+            dev/fuzz-engine.sh
+      # Inputs that reached new code: each night goes on from the last one.
+      - name: Restore the interesting inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build/fuzz
+          key: go-fuzz-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: go-fuzz-v1-
+      - name: Search each fuzz target for failing inputs
+        env:
+          FUZZ_TIME: ${{ needs.plan.outputs.fuzz-time }}
+        run: bash dev/fuzz-engine.sh "$FUZZ_TIME"
+      - name: Save the interesting inputs
+        if: github.event_name == 'schedule'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build/fuzz
+          key: go-fuzz-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Keep the results and failing inputs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exploratory-fuzz-${{ github.run_attempt }}
+          path: |
+            .build/engine/fuzz.log
+            .build/engine/fuzz.verdict.json
+            engine/bridge/testdata/fuzz/
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: ignore
+
+  walk:
+    name: Exploratory (walk)
+    needs: plan
+    if: needs.plan.outputs.check == 'all' || needs.plan.outputs.check == 'walk'
+    uses: ./.github/workflows/e2e-device.yml # zizmor: ignore[self-repository] actionlint lacks support for self-repository syntax
+    with:
+      target: default
+      page-size: '4096'
+      ram: 3072M
+      walk: ${{ needs.plan.outputs.walk }}
+      artifact: exploratory-walk
+
+  nightly-report:
+    name: Report nightly failures
+    needs: [race, fuzz, walk]
+    if: always() && github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read this attempt's results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: exploratory-*-${{ github.run_attempt }}
+          path: .build/exploratory
+      - name: Group failures and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          mkdir -p .build/verdicts
+          if [ -d .build/exploratory ]; then
+            find .build/exploratory -name '*.verdict.json' -exec cp -t .build/verdicts {} +
+          fi
+          python3 -B dev/resilience/report.py --workflow Exploratory --default-branch "$DEFAULT_BRANCH" --artifacts .build/verdicts

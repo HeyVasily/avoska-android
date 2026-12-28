@@ -92,8 +92,12 @@ def check(lines, marker, package):
             start = i
     if start is None:
         return 2, []
-    crashes = [l.rstrip("\r\n") for l in lines[start + 1:] if package in l]
-    return (1 if crashes else 0), crashes
+    # Every crash names its process: PACKAGE or PACKAGE:name, but not another package PACKAGE.name.
+    process = re.compile(rf"(?<![\w.]){re.escape(package)}(?!\.?\w)")
+    interval = [l.rstrip("\r\n") for l in lines[start + 1:]]
+    if not any(process.search(l) for l in interval):
+        return 0, []
+    return 1, [l for l in interval if package in l]
 
 
 USAGE = "usage: crash-coverage.py mark MARKER | check DUMP MARKER PACKAGE"

@@ -22,6 +22,9 @@ import kotlin.concurrent.thread
  *   process has another `boot`, at most `timeout` ms (default 10 s, at most 60 s), then answers
  *   the snapshot.
  *
+ * - `.../measure?reset=<0|1>` and `.../read?folder=<id>&live=<0|1>`: [EngineProbeMeasure], which
+ *   works in a process that started while `files/debug-measure` exists.
+ *
  * While `files/debug-hold-session` exists, no decision to start Syncthing is acted on.
  *
  * The answer is written to a pipe from its own thread, so a waiting reader holds no binder thread.
@@ -32,6 +35,7 @@ class EngineProbeProvider : ContentProvider() {
         EngineProbe.process.openRequestHistory(File(context.noBackupFilesDir, "engine-probe-download-requests.jsonl"))
         val hold = File(context.filesDir, "debug-hold-session")
         EngineProbe.process.startHeld = hold::exists
+        if (File(context.filesDir, "debug-measure").exists()) EngineProbeMeasure.start()
         return true
     }
 
@@ -46,6 +50,13 @@ class EngineProbeProvider : ContentProvider() {
                 val timeout = (uri.getQueryParameter("timeout")?.toLongOrNull() ?: DEFAULT_TIMEOUT_MILLIS)
                     .coerceIn(0L, MAX_TIMEOUT_MILLIS);
                 { withPid(probe.await(after, boot, timeout)) }
+            }
+            "/measure" -> { -> withPid(EngineProbeMeasure.snapshot(reset = uri.getQueryParameter("reset") == "1")) }
+            "/read" -> {
+                val files = checkNotNull(context).filesDir
+                val folder = uri.getQueryParameter("folder") ?: throw FileNotFoundException("no folder: $uri")
+                val live = uri.getQueryParameter("live") == "1";
+                { withPid(EngineProbeMeasure.readFolder(files, folder, live)) }
             }
             else -> throw FileNotFoundException("unknown path: $uri")
         }

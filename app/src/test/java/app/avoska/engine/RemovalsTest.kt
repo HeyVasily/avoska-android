@@ -116,6 +116,28 @@ class RemovalsTest {
     }
 
     @Test
+    fun afterTheSelectionIsLostNoPartialDownloadIsDiscardedForNotBeingSelected() {
+        File(tmp.root, "selection.json").writeText("{not json")
+        fun partial() = StagedFile(FOLDER, "Series/one.mkv", 10, busy = false)
+        // Twice: also after a choice and a restart.
+        repeat(2) {
+            staging.parts.clear()
+            staging.parts += listOf(partial(), StagedFile(FOLDER, "deleted.mkv", 1, busy = false))
+            val engine = Engine()
+            engine.selection.set(FOLDER, "Movies", true)
+            engine.removals.discardUnkept(FOLDER)
+            assertEquals(2, staging.parts.size)
+            engine.removals.sweep(FOLDER) { setOf("deleted.mkv") }
+            assertEquals(listOf(partial()), staging.parts)
+        }
+        // What the user turns off goes all the same.
+        val engine = Engine()
+        assertTrue(engine.selection.beginRemoval(FOLDER, "Series"))
+        assertTrue(engine.removals.finish(FOLDER, "Series"))
+        assertTrue(staging.parts.isEmpty())
+    }
+
+    @Test
     fun aRemovalInterruptedAfterTheJournalFinishesAtTheNextStart() {
         val before = Engine()
         before.selection.set(FOLDER, "Series", true)

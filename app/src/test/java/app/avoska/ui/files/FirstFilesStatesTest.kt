@@ -2,7 +2,6 @@ package app.avoska.ui.files
 
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
-import app.avoska.Preferences
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoFile
 import app.avoska.engine.DemoSyncEngine
@@ -145,7 +144,7 @@ class FirstFilesStatesTest {
     fun selectionHintRequiresNeitherSelectionsNorCopies() {
         val noFiles = demo.status.value.copy(hasSelectionOrCopies = false, hasPendingFiles = false, pendingBytes = 0, onDeviceBytes = 0)
         fun hint(engineStatus: EngineStatus) =
-            (syncBar(engineStatus, Preferences()) as SyncBar.Idle).showSelectionHint
+            (syncBar(engineStatus) as SyncBar.Idle).showSelectionHint
 
         assertTrue(hint(noFiles))
         assertFalse(hint(noFiles.copy(hasSelectionOrCopies = true)))

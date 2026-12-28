@@ -10,10 +10,13 @@ A failure prints the seed, the round, the invariant and the replay command.
 """
 
 import argparse
+from collections import Counter
+import contextlib
 import json
 import os
 from pathlib import Path
 import random
+import shlex
 import sys
 import time
 import traceback
@@ -36,6 +39,14 @@ FOLDER = scenario.FOLDER_ID
 CONVERGE_SYNCS = 8
 FILLER = "/data/local/tmp/avoska-resilience-disk-fill"
 DISK_HEADROOM = 8 * 1024 * 1024
+# The peer's rate during the power states, so that one transfer outlasts them all.
+POWER_SEND_KBPS = 256
+# What round one injects beside its burst: the power states, the storage and network cases, and a
+# network loss and a kill while a change from the phone is held in its switch, and a kill in a
+# deletion that then goes out from a full phone.
+FIRST_ROUND_FAULTS = ("reboot", "Doze", "Battery Saver", "restricted standby bucket", "full disk",
+                      "mobile data only", "storage low", "network loss", "kill", "kill",
+                      "deletion on a full phone")
 
 
 class Failure(Exception):
@@ -45,6 +56,12 @@ class Failure(Exception):
         super().__init__(message)
         self.kind = kind
         self.invariant = invariant
+
+
+def planned_faults(burst, first):
+    """The faults of a round, each as often as the plan has it."""
+    names = {"kill": "kill", "wifi_off": "network loss"}
+    return Counter([names[step["op"]] for step in burst if step["op"] in names] + list(FIRST_ROUND_FAULTS if first else ()))
 
 
 class Run:
@@ -66,7 +83,8 @@ class Run:
         self.round = 0
         self.t0 = time.monotonic()
         self.disrupted = 0
-        self.wifi_off = False
+        self.offline = False
+        self.faults = {}
         self.api = None
         self.request_history_id = None
         self.standby_setup_failure = None
@@ -82,6 +100,18 @@ class Run:
         event = {"t": round(time.monotonic() - self.t0, 3), "round": self.round, **event}
         with open(os.path.join(self.out, "trace.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+    def injected(self, fault, **evidence):
+        """Counts a fault of this round, called only once the device or the peer showed that it happened."""
+        self.faults.setdefault(self.round, Counter())[fault] += 1
+        self.trace(op="fault", fault=fault, **evidence)
+
+    def require_faults(self, burst):
+        """A round that did not inject every planned fault proves nothing about them."""
+        planned, done = planned_faults(burst, self.round == 1), self.faults.get(self.round, Counter())
+        if planned != done:
+            raise Failure("HARNESS", None, "the round did not inject its planned faults: "
+                          f"planned {dict(planned)}, injected {dict(done)}")
 
     def replay(self):
         """The seed reproduces the plan and every file's bytes; which file a step aimed at "the
@@ -210,11 +240,11 @@ class Run:
             return (True if self.phone_id is not None else None), detail
         self.wait(30, "the phone's Syncthing REST API reports its device ID", identified, "HARNESS")
         self.log(f"phone: device {self.phone_id}")
-        # Sync on any network: the API 34 image keeps cellular as its default network, since it
-        # cannot validate its Wi-Fi, and the default Wi-Fi setting would block every Sync there.
-        ok, detail = self.command("syncNetwork", network="ANY")
+        # Everything on any network: the API 34 image keeps cellular as its default network, since
+        # it cannot validate its Wi-Fi, and the default levels would hold large files back there.
+        ok, detail = self.command("syncLevels", changes="EVERYWHERE", large="EVERYWHERE")
         if not ok:
-            raise Failure("HARNESS", None, f"syncNetwork: {detail}")
+            raise Failure("HARNESS", None, f"syncLevels: {detail}")
 
     def prepare_logs(self):
         if adb("logcat", "-b", "crash", "-G", "1M")[0] != 0:
@@ -396,11 +426,9 @@ class Run:
         elif op == "kill":
             record.update(self.kill())
         elif op == "wifi_off":
-            shell("svc wifi disable")
-            self.wait(20, "Wi-Fi is off", lambda: self.equals(device.wifi_on(), False), "HARNESS")
-            self.wifi_off = True
+            self.lose_network()
         elif op == "wifi_on":
-            self.wifi_on()
+            self.network_back()
         elif op == "download_now":
             path = step["path"]
             menu = f"More actions for {path}"
@@ -450,14 +478,25 @@ class Run:
         return "listed" if ok else "delayed" if reads else "unavailable"
 
     def catalogued(self, path):
-        """Whether catalogue.json has a settled row for `path` (no pending move)."""
+        """Whether the catalogue has a settled row for `path` (no pending move), or a download added one since its last whole write."""
         seen = {}
 
         def read():
-            seen["v"], ok = device.read_json("files/catalogue.json")
-            return (True if ok else None), ""
+            # The added rows first: a whole write between the two reads takes them over.
+            added, ok = device.read_json("files/catalogue-added.jsonl")
+            seen["added"] = added if isinstance(added, str) else ""
+            seen["v"], whole = device.read_json("files/catalogue.json")
+            return (True if ok and whole else None), ""
         self.wait(30, "the app's catalogue can be read", read, "HARNESS")
-        rows = seen["v"].get("folders", {}).get(FOLDER, []) if isinstance(seen["v"], dict) else []
+        catalogue = seen["v"] if isinstance(seen["v"], dict) else {}
+        rows = list(catalogue.get("folders", {}).get(FOLDER, []))
+        try:
+            added = [json.loads(line) for line in seen["added"].splitlines() if line.endswith("}")]
+        except ValueError:
+            added = []
+        # As the app does: rows that follow another state of the catalogue do not count.
+        if added and added[0].get("id") == catalogue.get("id", ""):
+            rows += added[1:]
         return any(isinstance(r, dict) and r.get("name") == path and "from" not in r for r in rows)
 
     def copy_sha(self, path):
@@ -517,14 +556,26 @@ class Run:
             return answer, detail
 
         self.wait(30, "the new process's engine sees the app visible", relaunch)
+        self.injected("kill", pid=before)
         return {"pid": before}
 
-    def wifi_on(self):
-        # No new connection is due: where cellular is the default network, the link to the peer
-        # stays up while Wi-Fi is off.
-        shell("svc wifi enable")
-        self.wait(20, "Wi-Fi is on", lambda: self.equals(device.wifi_on(), True), "HARNESS")
-        self.wifi_off = False
+    def lose_network(self):
+        """Wi-Fi and mobile data go off: with one of them left, the link to the peer can stay up."""
+        self.device_command("svc wifi disable && svc data disable")
+        self.offline = True
+        self.wait(30, "the phone has no network", lambda: self.equals(device.default_transport(), "none"), "HARNESS")
+        self.injected("network loss", default_network="none")
+
+    def network_back(self):
+        self.device_command("svc wifi enable && svc data enable")
+        self.wait(60, "the phone has a network again",
+                  lambda: None if (now := device.default_transport()) is None else (now != "none", now), "HARNESS")
+        self.offline = False
+        # The phone could not close its connections, and the peer refuses new ones while it holds them.
+        self.disrupted = int(time.time()) + 1
+        self.wait(3, "the clock reaches the next second", lambda: time.time() >= self.disrupted, "HARNESS")
+        if not self.peer.drop_connections(self.phone_id, self.wait):
+            raise Failure("HARNESS", None, "the peer did not close its connections from before the network loss")
 
     def device_command(self, command, timeout=60):
         if shell(command, timeout=timeout) is None:
@@ -598,7 +649,7 @@ class Run:
         with open(os.path.join(self.out, "checkpoint-reboot.json"), "w", encoding="utf-8") as f:
             json.dump(disk, f, indent=1, ensure_ascii=False)
         reject_violations(oracle.check(disk))
-        self.trace(op="reboot", before=old_boot, after=boot["id"], snapshot="checkpoint-reboot.json")
+        self.injected("reboot", before=old_boot, after=boot["id"], snapshot="checkpoint-reboot.json")
         self.device_command("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard")
         self.open_app()
         self.wait(90, "the app starts a new visible engine session after reboot",
@@ -623,18 +674,27 @@ class Run:
         return crashes
 
     def power_state(self, name, apply, undo, read, on, off):
+        """Holds a power state until the running transfer has worked under it, or Android stopped its job for it."""
         def observed(wanted):
             got = read()
             return self.equals(got, wanted), f"read {got!r}"
 
+        self.wait(15, f"a transfer runs before {name}", self.probe.holds(lambda d: d["transfer"]["phase"] == "RUNNING"), "HARNESS")
+        boot, stops = self.probe.last["boot"], self.probe.last["job"]["stops"]
         try:
             self.device_command(apply)
-            detail = self.wait(30, f"{name} is applied", lambda: observed(on), "HARNESS")
-            self.trace(op="power_state", state=name, applied=detail)
+            self.wait(30, f"{name} is applied", lambda: observed(on), "HARNESS")
+            self.wait(10, "the state probe answers", self.probe.holds(lambda d: True), "HARNESS")
+            checks = self.probe.last["transfer"]["checks"]
+            self.wait(30, f"the transfer checks its connection three times in {name}, or Android stops its job",
+                      self.probe.holds(lambda d: d["boot"] == boot and (
+                          d["transfer"]["checks"] >= checks + 3 or d["job"]["stops"] > stops)))
+            stopped = self.probe.last["job"]["stops"] > stops
+            detail = self.wait(10, f"{name} still holds", lambda: observed(on), "HARNESS")
+            self.injected(name, held=detail, job="stopped" if stopped else "running")
         finally:
             self.device_command(undo)
-            detail = self.wait(30, f"{name} is cleared", lambda: observed(off), "HARNESS")
-            self.trace(op="power_state", state=name, cleared=detail)
+            self.wait(30, f"{name} is cleared", lambda: observed(off), "HARNESS")
 
     def power_faults(self):
         # DeviceIdleController stores this override in memory. Apply it on the boot being tested.
@@ -645,6 +705,7 @@ class Run:
                              lambda: self.equals(device.field(deep_enabled, r"^([01])$"), "1"), "HARNESS")
         self.trace(op="deep_idle_enabled", before=initial, after=observed)
         self.device_command("dumpsys battery unplug")
+        self.peer_rate(POWER_SEND_KBPS)
         try:
             self.power_state("Doze", "cmd deviceidle force-idle deep", "cmd deviceidle unforce",
                              device.jobs_idle, "true", "false")
@@ -664,10 +725,16 @@ class Run:
                              lambda: device.field(f"am get-standby-bucket {PKG}", r"^(\d+)$"), "45", "10")
         finally:
             self.device_command("dumpsys battery reset")
+            self.peer_rate(self.peer.send_kbps)
         self.open_app()
 
-    def full_disk(self, path):
-        size = self.model.files[path]["size"]
+    def peer_rate(self, kbps):
+        if self.peer.rest("PATCH", "/rest/config/options", {"maxSendKbps": kbps}) is None:
+            raise Failure("HARNESS", None, f"the peer did not take the rate of {kbps} KiB/s")
+
+    @contextlib.contextmanager
+    def disk_filled(self, size):
+        """Leaves less than `size` bytes free on the phone; yields the free bytes before and after."""
         tmp_dev = device.field("stat -c '%d' /data/local/tmp", r"^(\d+)$")
         app_dev = device.field(device.app_shell("stat -c '%d' files"), r"^(\d+)$")
         free = device.free_bytes()
@@ -679,24 +746,28 @@ class Run:
             self.device_command(f"fallocate -l {free - DISK_HEADROOM} {FILLER}", timeout=90)
             remaining = device.free_bytes()
             if remaining is None or remaining >= size:
-                raise Failure("HARNESS", None, f"fallocate left {remaining} bytes for a {size}-byte download")
-            ok, detail = self.command("sync")
-            self.wait(30, "the app reports out of space",
-                      self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE" and
-                                       d["transfer"]["failure"] == "OUT_OF_SPACE"))
-            self.trace(op="full_disk", path=path, available_before=free, available_after=remaining, accepted=ok, result=detail)
-            # Keep the filesystem full until the old connection can no longer publish.
-            self.device_command("input keyevent KEYCODE_HOME")
-            self.wait(15, "Avoska is in the background before the network change", device.app_left)
-            self.wait(30, "Syncthing stops before storage is freed",
-                      self.probe.holds(lambda d: not d["engine"]["running"]))
-            self.require_absent(path, "on the old network before storage was freed")
+                raise Failure("HARNESS", None, f"fallocate left {remaining} bytes for a {size}-byte file")
+            yield free, remaining
         finally:
             self.device_command("rm -f -- /data/local/tmp/avoska-resilience-disk-fill")
             self.device_command("cmd devicestoragemonitor reset -f")
         restored = device.free_bytes()
         if restored is None or restored < size:
             raise Failure("HARNESS", None, f"only {restored} bytes free after removing the filler")
+
+    def full_disk(self, path):
+        with self.disk_filled(self.model.files[path]["size"]) as (free, remaining):
+            ok, detail = self.command("sync")
+            self.wait(30, "the app reports out of space",
+                      self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE" and
+                                       d["transfer"]["failure"] == "OUT_OF_SPACE"))
+            self.injected("full disk", path=path, available_before=free, available_after=remaining, accepted=ok, result=detail)
+            # Keep the filesystem full until the old connection can no longer publish.
+            self.device_command("input keyevent KEYCODE_HOME")
+            self.wait(15, "Avoska is in the background before the network change", device.app_left)
+            self.wait(30, "Syncthing stops before storage is freed",
+                      self.probe.holds(lambda d: not d["engine"]["running"]))
+            self.require_absent(path, "on the old network before storage was freed")
         if not self.model.holds(self.model.anchor, self.copy_sha(self.model.anchor)):
             raise Failure("INVARIANT", "complete", "the anchor was lost during the full-disk fault")
         self.require_absent(path, "after releasing the full-disk filler")
@@ -733,7 +804,7 @@ class Run:
                 raise Failure("INVARIANT", "complete", f"Sync on cellular did not publish {path!r}")
             self.wait(15, "the default network is still cellular after Sync",
                       lambda: self.equals(device.default_transport(), "CELLULAR"), "HARNESS")
-            self.trace(op="mobile_only", path=path, transport="CELLULAR")
+            self.injected("mobile data only", path=path, transport="CELLULAR")
         finally:
             self.device_command(f"svc data {'enable' if data == '1' else 'disable'} && "
                                 f"svc wifi {'enable' if wifi else 'disable'}")
@@ -758,7 +829,7 @@ class Run:
             self.device_command("cmd devicestoragemonitor reset -f")
             self.wait(30, "JobScheduler receives the storage-ok signal",
                       lambda: self.equals(device.storage_not_low(), "true"), "HARNESS")
-        self.trace(op="storage_low", manual_sync=path, cleared=True)
+        self.injected("storage low", manual_sync=path)
         self.checkpoint(label="storage-mobile")
 
     def ui_position(self, *labels, limit=25):
@@ -874,24 +945,11 @@ class Run:
         positions = device.ui_positions(("Dismiss",))
         return None if positions is None else not positions
 
-    def assert_sync_off(self, path):
+    def assert_held(self, path):
         boot, starts = self.probe.last["boot"], self.probe.last["job"]["starts"]
-        blocked = "Sync is off in Settings"
-
-        def affordance():
-            positions = device.ui_positions((blocked, "Sync", "Change"))
-            if positions is None:
-                return None, "no accessibility tree"
-            return blocked in positions and "Change" in positions and "Sync" not in positions, str(positions)
-
-        self.wait(25, "the Files screen offers Change instead of Sync for pending work", affordance)
-        self.tap_text("Change")
-        self.ui_position("Sync network")
-        self.device_command("input keyevent KEYCODE_BACK")
-        self.wait(25, "Back returns to the blocked Files screen", affordance)
-        self.wait(15, "no Sync job starts from the blocked affordance",
+        self.wait(15, "no Sync job starts while automatic runs are held",
                   self.probe.holds(lambda d: d["boot"] == boot and d["job"]["starts"] == starts))
-        self.require_absent(path, "while ordinary Sync was off")
+        self.require_absent(path, "while automatic runs were held")
 
     def app_actions(self):
         adb("uninstall", device.VIEWER_PKG)
@@ -902,13 +960,15 @@ class Run:
         self.step(self.scenario["download"])
         download = self.model.new_path(self.scenario["download"])
         self.phone_has_index()
+        # An app opened without a network, as after a kill in a network loss, starts with the files on the device.
+        self.tap_text("All files")
         # The peer invitation banner can cover the first rows on the 320 x 640 ATD image.
         menu = f"More actions for {download}"
         label, (x, y) = self.ui_position("Dismiss", menu)
         if label == "Dismiss":
             self.device_command(f"input tap {x} {y}")
             self.wait(25, "the peer invitation is dismissed", self.invitation_dismissed)
-        self.command("syncNetwork", network="OFF")
+        self.command("automaticSync", enabled="false")
         opening = self.model.new_path(self.scenario["opening"])
         try:
             self.step({"op": "download_now", "path": download})
@@ -916,10 +976,10 @@ class Run:
             self.wait(30, "the single-file transfer ends", self.probe.holds(lambda d: d["transfer"]["phase"] == "IDLE"))
             self.step(self.scenario["opening"])
             self.phone_has_index()
-            self.assert_sync_off(opening)
+            self.assert_held(opening)
             self.viewer_unopened()
         finally:
-            self.command("syncNetwork", network="ANY")
+            self.command("automaticSync", enabled="true")
         read_viewer = self.open_downloading(opening)
         self.heal()
         self.converge()
@@ -956,10 +1016,10 @@ class Run:
             raise Failure("HARNESS", None, f"the change hold {stage!r} was refused: {detail}")
         self.trace(op="change_hold", stage=stage)
 
-    def switch_held(self, fault):
+    def switch_held(self, fault, folder_type="sendonly", moved=None):
         """Waits until a change from the phone stands in its switch (journal present, the folder
-        send-only), held there by the change hold. The app sends queued changes by itself; a Sync
-        is asked for only after 30 seconds without a switch."""
+        `folder_type`, and the file `moved` out of the library), held there by the change hold. The
+        app sends queued changes by itself; a Sync is asked for only after 30 seconds without a switch."""
         asked = time.monotonic()
 
         def observe():
@@ -969,7 +1029,10 @@ class Run:
                 cfg, why = device.phone_json(f"/rest/config/folders/{FOLDER}")
                 if not isinstance(cfg, dict):
                     return None, f"{detail}, folder config unread ({why})"
-                return cfg.get("type") == "sendonly", f"{detail}, folder {cfg.get('type')}"
+                place = "folder" if moved is None else self.place_of(moved)
+                if place is None:
+                    return None, f"{detail}, place of {moved!r} unread"
+                return cfg.get("type") == folder_type and place == "folder", f"{detail}, folder {cfg.get('type')}, file in {place}"
             if on is False and time.monotonic() - asked >= 30:
                 asked = time.monotonic()
                 snapshot = self.probe.read()
@@ -980,38 +1043,76 @@ class Run:
         last = self.wait(120, f"a change from the phone is held in its switch ({fault} next)", observe, "HARNESS")
         self.trace(op="phone_change_fault", fault=fault, held=last[:200])
 
-    def wifi_loss_during_switch(self):
-        """Wi-Fi goes off during a held switch. Where Wi-Fi carried the link the run loses its
-        network and cancels the change; where another network carries it the change goes on."""
+    def network_loss_during_switch(self):
+        """The network goes away during a held switch: the run loses the computer and cancels the change."""
         self.step({"op": "wifi_off"})
 
-        def observe():
+        def ended():
             on, detail = self.switching()
-            if on is not True:
-                return (None if on is None else True), detail
-            transport = device.default_transport()
-            if transport is None:
-                return None, f"{detail}, default network unread"
-            if transport in ("none", "WIFI"):
-                return False, f"{detail}, default network {transport}"
-            connected, why = self.peer.connected_since(self.phone_id, 0)
-            return connected, f"{detail}, default network {transport}, peer {why}"
-        last = self.wait(120, "the switch ends without Wi-Fi, or goes on over another network", observe)
-        self.wifi_on()
-        self.trace(op="phone_change_fault", fault="wifi_off", outcome=last[:200])
+            return (None if on is None else not on), detail
+        self.wait(120, "the switch ends without a network", ended)
+        self.step({"op": "wifi_on"})
+
+    @staticmethod
+    def place_of(path):
+        """Where the phone has the file `path`: "library", "folder" (Syncthing's), "both" or "none"; None when unread."""
+        name = device.folder_dir_name(FOLDER)
+        library, folder = (shlex.quote(f"files/{root}/{name}/{path}") for root in ("library", "folders"))
+        return device.field(device.app_shell(
+            f"if [ -e {library} ]; then if [ -e {folder} ]; then echo both; else echo library; fi; "
+            f"elif [ -e {folder} ]; then echo folder; else echo none; fi"), r"^(both|library|folder|none)$")
+
+    def phone_delete_when_full(self, path):
+        """A deletion moves its file into Syncthing's folder, so it needs no room. The app is killed
+        while the file is there, then starts on a phone with less room than the file: the file is in
+        the library again, and the computer loses it only through the deletion sent after that."""
+        size = self.model.files[path]["size"]
+        # Held after "adopt": the file is in the folder, and nothing was announced.
+        self.change_hold("adopt")
+        try:
+            self.step({"op": "phone_delete", "path": path})
+            self.switch_held("kill of a deletion", "receiveonly", path)
+            self.kill()
+        except BaseException:
+            device.command("releaseChanges")
+            raise
+        # Without a network the app cannot send the deletion again before the file is looked for.
+        self.device_command("svc wifi disable && svc data disable")
+        self.offline = True
+        self.wait(30, "the phone has no network", lambda: self.equals(device.default_transport(), "none"), "HARNESS")
+
+        def deleted():
+            queue = self.queued_changes()
+            if queue is None:
+                return None, "queue unreadable"
+            return queue == [], f"queue {queue}"
+        with self.disk_filled(size) as (free, remaining):
+            self.open_app()
+
+            def back():
+                place = self.place_of(path)
+                # Android can have started the app, which then sent the deletion, before the network went.
+                if place == "none":
+                    return deleted()
+                return (None if place is None else place == "library"), f"{path!r} in {place}"
+            self.wait(60, "the file of the deletion is in the library again", back, "INVARIANT")
+            self.heal()
+            self.wait(240, "the full phone sends the deletion", deleted, "INVARIANT")
+            self.injected("deletion on a full phone", path=path, size=size, available_before=free, available_after=remaining)
+        self.converge()
+        if self.place_of(path) != "none":
+            raise Failure("INVARIANT", "phone-changes", f"{path!r} is deleted everywhere and still in {self.place_of(path)}")
+        self.checkpoint(label="phone-delete-when-full")
 
     def phone_changes(self):
         """Changes from the phone (docs/decisions.md, "Changes from the phone"): a new file, a
         rename and a delete of files on the phone. The change hold stops each change in its
-        switch, where Wi-Fi goes off and later the app is killed. Afterwards the peer holds exactly
+        switch, where the network goes away and later the app is killed. Afterwards the peer holds exactly
         the model: the phone's changes, and nothing the user did not delete is lost."""
-        case = self.scenario.get("phone")
-        if case is None:
-            return
+        case = self.scenario["phone"]
         settled = sorted(p for p in self.model.settled if p in self.model.files and p != self.model.anchor)
         if len(settled) < 2:
-            self.trace(op="phone_changes", skipped=f"{len(settled)} settled files")
-            return
+            raise Failure("HARNESS", None, f"changes from the phone need two settled files, not {len(settled)}")
         deleted = settled[min(int(case["delete"] * len(settled)), len(settled) - 1)]
         renamed = next(p for p in settled if p != deleted)
         new_name = self.model.new_path({"name_id": case["rename_id"], "move": True}, renamed)
@@ -1029,8 +1130,8 @@ class Run:
                     return None, "queue unreadable"
                 return bool(queue) and all(c.get("state") == "queued" for c in queue), f"queue {queue}"
             self.wait(60, "the added file is copied and every change is queued", queued)
-            self.switch_held("wifi_off")
-            self.wifi_loss_during_switch()
+            self.switch_held("network loss")
+            self.network_loss_during_switch()
             # The hold still stands in this process: the change, sent again, waits in its switch.
             self.switch_held("kill")
             self.kill()
@@ -1106,8 +1207,8 @@ class Run:
         return snapshot["transfer"]["phase"] == "RUNNING" and bool(parts), f"{snapshot['transfer']}, parts {parts}"
 
     def heal(self, reconnect_limit=120):
-        if self.wifi_off:
-            self.wifi_on()
+        if self.offline:
+            self.network_back()
         if device.app_on_top()[0] is not True:
             self.open_app()
         # Connected again, by a connection set up after the last kill or reopen.
@@ -1437,6 +1538,8 @@ class Run:
                 self.storage_and_mobile_faults()
                 self.save_progress("app actions")
                 self.app_actions()
+                self.save_progress("deletion on a full phone")
+                self.phone_delete_when_full(self.model.new_path(self.scenario["storage"]))
                 self.save_progress("phone changes")
                 self.phone_changes()
             t_cases = time.monotonic()
@@ -1445,12 +1548,14 @@ class Run:
             done = time.monotonic()
             if self.standby_setup_failure is not None:
                 raise self.standby_setup_failure
+            self.require_faults(rnd["burst"])
             timings.append(round(done - t, 1))
             self.log(f"ROUND {i} ok in {done - t:.0f} s (kick-off and burst {t_burst - t:.0f} s, heal and converge "
                      f"{t_converge - t_burst:.0f} s with {syncs} Syncs, checkpoint {t_check - t_converge:.0f} s, "
                      f"fixed storage and app cases {t_cases - t_check:.0f} s, "
                      f"session end, checkpoint and reopen {done - t_cases:.0f} s); "
-                     f"{len(self.model.files)} files, {len(self.model.selected_paths())} selected")
+                     f"{len(self.model.files)} files, {len(self.model.selected_paths())} selected; "
+                     f"faults: {', '.join(f'{n} x {name}' for name, n in self.faults.get(i, {}).items()) or 'none'}")
         return timings
 
 
@@ -1555,6 +1660,7 @@ def main():
                 f"replay: {run.replay()}")
     finally:
         verdict["replay"] = run.replay()  # with the API the run observed
+        verdict["faults"] = dict(sum(run.faults.values(), Counter()))
         verdict["api"] = int(run.api) if run.api and run.api.isdecimal() else None
         replay.atomic_json(Path(args.out) / "verdict.json", verdict)
         if verdict.get("trace") and verdict["api"] in (34, 36, 37):

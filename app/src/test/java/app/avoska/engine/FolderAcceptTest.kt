@@ -113,6 +113,44 @@ class FolderAcceptTest {
     }
 
     @Test
+    fun onlyAPlainOfferOfAConnectedTrustedComputerIsAcceptedByItself() {
+        val offer = FolderOffer("media", "Media", "peer")
+        val other = FolderOffer("more", "More", "peer")
+        val trusted = ConfigDevice("peer", "PC")
+        fun folder(id: String, dir: String = folderDirName(id)) = ConfigFolder(id, id, File(files.root, dir).path, listOf("another"))
+        fun allowed(
+            offer: FolderOffer,
+            folders: List<ConfigFolder> = emptyList(),
+            pending: List<FolderOffer> = listOf(offer, other),
+            device: ConfigDevice = trusted,
+            connected: Set<String> = setOf("peer"),
+            removed: Set<String> = emptySet(),
+            inUse: Set<String> = emptySet(),
+        ) = automaticAcceptAllowed(ConfigSnapshot(listOf(device), folders), pending, connected, offer, removed, files.root) { it in inUse }
+
+        assertTrue(allowed(offer))
+        assertTrue("a second folder", allowed(offer, folders = listOf(folder("books")), inUse = setOf("books")))
+        assertTrue("a join", allowed(offer, folders = listOf(folder("media"))))
+
+        assertFalse("a folder password", allowed(offer.copy(remoteEncrypted = true)))
+        assertFalse("an untrusted phone", allowed(offer.copy(receiveEncrypted = true)))
+        assertFalse("an untrusted computer", allowed(offer, device = trusted.copy(untrusted = true)))
+        assertFalse("not configured", allowed(offer, device = ConfigDevice("another", "NAS")))
+        assertFalse("not connected", allowed(offer, connected = setOf("another")))
+        assertFalse("removed before", allowed(offer, removed = setOf("media")))
+        assertFalse("a join of a folder in use", allowed(offer, folders = listOf(folder("media")), inUse = setOf("media")))
+        assertFalse("a join of a folder elsewhere", allowed(offer, folders = listOf(folder("media", "a/b"))))
+        assertFalse("no longer offered", allowed(offer, pending = listOf(other)))
+        assertFalse("a password now", allowed(offer, pending = listOf(offer.copy(remoteEncrypted = true))))
+        assertFalse("another label", allowed(offer, pending = listOf(offer.copy(label = "Photos"))))
+
+        val many = List(AUTOMATIC_FOLDER_LIMIT) { folder("folder $it") }
+        assertTrue(allowed(offer, folders = many.drop(1)))
+        assertFalse(allowed(offer, folders = many))
+        assertTrue(allowed(offer, folders = many.drop(1) + folder("media")))
+    }
+
+    @Test
     fun aManualAcceptRechecksTheOfferBeforeWriting() {
         val trusted = ConfigSnapshot(listOf(ConfigDevice("peer", "PC")), emptyList())
         val untrusted = ConfigSnapshot(listOf(ConfigDevice("peer", "PC", untrusted = true)), emptyList())

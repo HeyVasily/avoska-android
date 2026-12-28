@@ -393,6 +393,18 @@ class WaitsTest(unittest.TestCase):
         with mock.patch.object(device, "phone_json", side_effect=behind_then_lost):
             self.assertEqual("delayed", runner.phone_lists_peer_index(), "a read succeeded")
 
+    def test_catalogued_reads_the_rows_a_download_added(self):
+        runner = run.Run.__new__(run.Run)
+        runner.w, runner.progress = self.w, None
+        catalogue = {"version": 1, "id": "now", "folders": {run.FOLDER: [{"name": "old"}, {"name": "moves", "from": "old"}]}}
+
+        def files(added):
+            return lambda path: (added if path.endswith("-added.jsonl") else catalogue, True)
+        rows = '\n{"name": "new", "folder": "f"}\n{"name": "cut'
+        for added, expected in ((None, ["old"]), ({"id": "now"}, ["old"]), ('{"id": "now"}' + rows, ["old", "new"]), ('{"id": "before"}' + rows, ["old"])):
+            with mock.patch.object(device, "read_json", side_effect=files(added)):
+                self.assertEqual(expected, [n for n in ("old", "moves", "new", "cut") if runner.catalogued(n)], added)
+
     def test_checkpoint_retries_a_changing_snapshot_as_observed(self):
         runner = run.Run.__new__(run.Run)
         runner.w, runner.out, runner.round = self.w, self.dir.name, 4
@@ -525,11 +537,24 @@ class WaitsTest(unittest.TestCase):
             mock.call("global", "app_standby_enabled", "1"),
         ])
 
+    def test_a_round_without_a_planned_fault_fails(self):
+        runner = run.Run.__new__(run.Run)
+        runner.faults, runner.trace = {}, mock.Mock()
+        burst = [{"op": "kill"}, {"op": "sync"}, {"op": "wifi_off"}, {"op": "wifi_on"}]
+        for runner.round, extra in ((2, ()), (1, run.FIRST_ROUND_FAULTS)):
+            for fault in ("kill", *extra):
+                runner.injected(fault)
+            with self.assertRaisesRegex(run.Failure, "did not inject its planned faults"):
+                runner.require_faults(burst)
+            runner.injected("network loss")
+            runner.require_faults(burst)
+
     def kill_with_probe(self, state, shell):
         runner = run.Run.__new__(run.Run)
         runner.progress = None
         runner.w = self.w
         runner.app_pid = mock.Mock(return_value="1879")
+        runner.injected = mock.Mock()
         runner.probe = device.Probe()
         runner.probe.last = {"boot": "killed", "seq": 10}
         with (mock.patch.object(run, "time", mock.Mock(**{"time.side_effect": [10, 11]})),

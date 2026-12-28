@@ -31,6 +31,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import app.avoska.Sort
 import app.avoska.SortOrder
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -147,17 +148,17 @@ class FileSearchTest {
         val unread = FolderMatches(DemoData.BOOKS_ID, "Books", FileList(null, emptyList(), emptyList()))
         val failed = FolderMatches("photos", "Photos", found.copy(acceptFailed = true))
 
-        val some = searchResults(SearchMatches("co", listOf(searched, unread, failed)), FilesTab.ALL, SortOrder.NAME)
+        val some = searchResults(SearchMatches("co", listOf(searched, unread, failed)), FilesTab.ALL, Sort())
         assertEquals(found.entries.size, some.rows.size)
         assertEquals(2, some.unsearched)
         assertNull(some.waiting)
 
-        val none = searchResults(SearchMatches("co", listOf(unread, failed)), FilesTab.ALL, SortOrder.NAME) { FilesList.Offline }
+        val none = searchResults(SearchMatches("co", listOf(unread, failed)), FilesTab.ALL, Sort()) { FilesList.Offline }
         assertEquals(FilesList.Offline, none.waiting)
         assertEquals(emptyList<FileRow>(), none.rows)
 
         // On device needs no index: a folder still being read shows its local copies.
-        val local = searchResults(SearchMatches("co", listOf(failed.copy(list = found.copy(listing = null)))), FilesTab.ON_DEVICE, SortOrder.NAME)
+        val local = searchResults(SearchMatches("co", listOf(failed.copy(list = found.copy(listing = null)))), FilesTab.ON_DEVICE, Sort())
         assertEquals(found.onDevice.map { it.ref }, local.rows.map { it.entry.ref })
         assertNull(local.waiting)
     }
@@ -219,9 +220,10 @@ class FileSearchTest {
 
             val back = launch(Dispatchers.Default) { model.uiState.collect {} }
             withTimeout(TIMEOUT) { while (searches.get() < 4) delay(10) }
-            settings.setSortOrder(SortOrder.SIZE)
-            val returned = withTimeout(TIMEOUT) { model.uiState.first { it.sort == SortOrder.SIZE } }
+            settings.setSort(Sort(SortOrder.SIZE, reversed = true))
+            val returned = withTimeout(TIMEOUT) { model.uiState.first { it.sort == Sort(SortOrder.SIZE, reversed = true) } }
             assertEquals(found!!.rows.map { it.entry.ref }.toSet(), returned.search?.rows?.map { it.entry.ref }?.toSet())
+            assertEquals(sortRows(found.rows, returned.sort), returned.search?.rows)
             back.cancel()
         } finally {
             val job = checkNotNull(model.viewModelScope.coroutineContext[Job])

@@ -24,6 +24,7 @@ data class ConfigDevice(
     val untrusted: Boolean = false,
     val introducer: Boolean = false,
     val introducedBy: String? = null,
+    val ignoredFolders: List<IgnoredFolder> = emptyList(),
 )
 
 data class ConfigFolder(
@@ -58,8 +59,10 @@ fun parseConfig(json: JsonElement): ConfigSnapshot {
         devices = root.arr("devices").map { d ->
             val o = d.jsonObject
             ConfigDevice(
-                o.str("deviceID"), o.str("name"), o.bool("untrusted"),
+                o.str("deviceID"), computerName(o.str("name")), o.bool("untrusted"),
                 o.bool("introducer"), o.str("introducedBy").ifEmpty { null },
+                o.arr("ignoredFolders").map { it.jsonObject }
+                    .map { f -> IgnoredFolder(f.str("id"), f.str("label").ifEmpty { f.str("id") }) },
             )
         },
         folders = root.arr("folders").map { f ->
@@ -76,6 +79,13 @@ fun parseConfig(json: JsonElement): ConfigSnapshot {
         },
     )
 }
+
+/** GET /rest/config: the folder passwords, by folder and device ID. Kept out of [ConfigSnapshot], which the app holds on to. */
+internal fun parseFolderPasswords(json: JsonElement): Map<String, Map<String, String>> =
+    json.jsonObject.arr("folders").map { it.jsonObject }.associate { f ->
+        f.str("id") to f.arr("devices").map { it.jsonObject }
+            .associate { it.str("deviceID") to it.str("encryptionPassword") }.filterValues { it.isNotEmpty() }
+    }.filterValues { it.isNotEmpty() }
 
 /** GET /rest/system/connections: the IDs of connected devices. */
 fun parseConnectedDevices(json: JsonElement): Set<String> = parseConnections(json).keys
@@ -215,7 +225,7 @@ internal fun withoutFailedDials(
 
 /** GET /rest/cluster/pending/devices. */
 internal fun parsePendingDevices(json: JsonElement): List<PendingDevice> =
-    json.jsonObject.map { (id, value) -> PendingDevice(id, value.jsonObject.str("name").ifBlank { id.substringBefore('-') }) }
+    json.jsonObject.map { (id, value) -> PendingDevice(id, computerName(value.jsonObject.str("name")).ifEmpty { id.substringBefore('-') }) }
         .sortedBy { it.id }
 
 /** Syncthing's Ignore persists the peer in remoteIgnoredDevices. */
@@ -257,37 +267,7 @@ fun parsePendingFolders(json: JsonElement): List<FolderOffer> =
         }
     }.sortedWith(compareBy({ it.label }, { it.deviceId }))
 
-/**
- * GET /rest/db/browse without a prefix or level limit: the folder's whole global tree, flattened.
- * Symlinks are left out; the app only lists files and directories.
- */
-fun parseTree(json: JsonElement): List<RemoteEntry> {
-    val out = mutableListOf<RemoteEntry>()
-    fun walk(items: JsonArray, prefix: String) {
-        for (item in items) {
-            val o = item as? JsonObject ?: continue
-            val name = o.str("name")
-            if (name.isEmpty()) continue
-            val type = o.str("type").uppercase()
-            val path = prefix + name
-            val modified = parseTime(o.str("modTime"))
-            when {
-                "DIRECTORY" in type -> {
-                    out += RemoteEntry(path, isDirectory = true, sizeBytes = 0, modifiedMillis = modified)
-                    walk(o.arr("children"), "$path/")
-                }
-                "SYMLINK" in type -> Unit
-                else -> out += RemoteEntry(path, isDirectory = false, sizeBytes = o.long("size"), modifiedMillis = modified)
-            }
-        }
-    }
-    walk(json as? JsonArray ?: JsonArray(emptyList()), "")
-    return out
-}
-
 private fun JsonObject.long(key: String): Long = (this[key] as? JsonPrimitive)?.longOrNull ?: 0L
-
-private fun parseTime(text: String): Long = runCatching { Instant.parse(text).toEpochMilli() }.getOrDefault(0L)
 
 /**
  * GET /rest/events: the last event ID, the number of events that need a refresh, the folders whose
@@ -301,7 +281,16 @@ data class EventBatch(
     val peerEvents: List<SyncthingEvent> = emptyList(),
     val remoteIndexes: Map<String, Long> = emptyMap(),
     val discoveredDevices: Set<String> = emptySet(),
+    /** Events between the last batch and this one are gone: Syncthing keeps the last 1,000. */
+    val missed: Boolean = false,
 )
+
+/** GET /rest/db/completion: whether the computer it was asked for shares the folder, or paused it. */
+fun parseRemoteFolder(json: JsonElement): RemoteFolder = when ((json as? JsonObject)?.str("remoteState")) {
+    "notSharing" -> RemoteFolder.NOT_SHARED
+    "paused" -> RemoteFolder.PAUSED
+    else -> RemoteFolder.SHARED
+}
 
 /** Connections, index exchanges and folder password failures ([EncryptionWatch]). */
 private val PEER_EVENTS =
@@ -313,6 +302,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
     val discovered = mutableSetOf<String>()
     val events = json as? JsonArray ?: return EventBatch(since, 0, emptySet(), false)
     var last = since
+    var first = Long.MAX_VALUE
     var count = 0
     val folders = mutableSetOf<String>()
     val remoteIndexes = mutableMapOf<String, Long>()
@@ -322,6 +312,7 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
         val o = e as? JsonObject ?: continue
         val id = o.long("id")
         last = maxOf(last, id)
+        first = minOf(first, id)
         val type = o.str("type")
         if (type in WATCHED_EVENTS) count++
         if (type in INDEX_EVENTS) {
@@ -340,10 +331,11 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
                 type,
                 device = (data as? JsonObject)?.let { it.str("id").ifEmpty { it.str("device") } }?.ifEmpty { null },
                 text = data.string(),
+                deviceName = (data as? JsonObject)?.str("deviceName")?.ifEmpty { null },
             )
         }
     }
-    return EventBatch(last, count, folders, config, peerEvents, remoteIndexes, discovered)
+    return EventBatch(last, count, folders, config, peerEvents, remoteIndexes, discovered, missed = last > since && first > since + 1)
 }
 
 /**
@@ -353,6 +345,8 @@ fun parseEvents(json: JsonElement, since: Long): EventBatch {
 val WATCHED_EVENTS = listOf(
     "ConfigSaved", "DeviceConnected", "DeviceDisconnected", "DevicePaused", "DeviceResumed",
     "PendingFoldersChanged", "PendingDevicesChanged", "LocalIndexUpdated", "RemoteIndexUpdated", "FolderSummary",
+    // Tells which folders the computer shares and which it paused; see RemoteFolders.
+    "ClusterConfigReceived",
 )
 
 /** PUT /rest/config/devices/{id}: a new device from the defaults, found through discovery. */
@@ -365,7 +359,7 @@ fun newDeviceConfig(defaults: JsonElement, deviceId: String): JsonObject =
  * are `*`, so accepting it downloads nothing. The folder holds files only during a change from
  * the phone, which scans exactly its paths: no watcher and no periodic rescans. Permissions are
  * ignored, so a library copy (0600) matches the computers' file, and Syncthing makes no conflict
- * copies in it.
+ * copies in it. Its trash can keeps the phone's own file when a computer deletes it during a change.
  */
 fun newFolderConfig(defaults: JsonElement, offer: FolderOffer, path: String, password: String? = null): JsonObject =
     folderConfig(defaults, offer.folderId, offer.label, path, listOf(folderDevice(offer.deviceId, password)))
@@ -386,6 +380,7 @@ private fun folderConfig(defaults: JsonElement, id: String, label: String, path:
             "rescanIntervalS" to JsonPrimitive(0),
             "ignorePerms" to JsonPrimitive(true),
             "maxConflicts" to JsonPrimitive(0),
+            "versioning" to JsonObject(mapOf("type" to JsonPrimitive("trashcan"), "cleanupIntervalS" to JsonPrimitive(0))),
             "devices" to JsonArray(devices),
         ),
     )
@@ -440,6 +435,13 @@ fun ignoreFolderPatch(device: JsonElement, offer: FolderOffer, now: Instant): Js
         put("label", offer.label)
     }
     return buildJsonObject { put("ignoredFolders", JsonArray(existing + added)) }
+}
+
+/** PATCH /rest/config/devices/{id} body without [folderId] among the device's ignored folders; null when it is not there. */
+fun stopIgnoringFolderPatch(device: JsonElement, folderId: String): JsonObject? {
+    val existing = (device.jsonObject["ignoredFolders"] as? JsonArray).orEmpty()
+    val left = existing.filter { (it as? JsonObject)?.str("id") != folderId }
+    return if (left.size == existing.size) null else buildJsonObject { put("ignoredFolders", JsonArray(left)) }
 }
 
 private fun JsonArray?.orEmpty(): List<JsonElement> = this ?: emptyList()

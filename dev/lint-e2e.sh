@@ -209,7 +209,7 @@ def check(path):
 
 
 PY_RULES = ("py-sleep", "py-command", "py-log")
-DIAGNOSTICS = {"start_log_record", "verify_crash_buffer", "collect_diagnostics"}
+DIAGNOSTICS = {"start_log_record", "log_texts", "verify_crash_buffer", "collect_diagnostics"}
 
 
 def check_python(path):

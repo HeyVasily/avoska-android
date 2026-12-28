@@ -43,7 +43,7 @@ internal object TransferIntents {
         Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP).apply {
             if (request != null) {
                 action = ACTION_RESUME
-                putExtra(EXTRA_TOKEN, resumeToken(context))
+                sign(context, this)
                 putExtra(EXTRA_REQUEST, encode(request))
             }
         }
@@ -57,7 +57,7 @@ internal object TransferIntents {
             discardResume(intent)
             return null
         }
-        if (intent.action != ACTION_RESUME || intent.getStringExtra(EXTRA_TOKEN) != resumeToken(context)) {
+        if (intent.action != ACTION_RESUME || !isOwn(context, intent)) {
             return null
         }
         val extras = intent.getParcelableExtra(EXTRA_REQUEST, PersistableBundle::class.java) ?: return null
@@ -65,10 +65,15 @@ internal object TransferIntents {
         return decode(extras)
     }
 
-    // The launcher activity is exported. Only this app can mint a resume request, including after
-    // a process restart while a paused notification remains visible.
+    /** Whether [intent] has the token of this app's own notifications, as [sign] puts it there. */
+    fun isOwn(context: Context, intent: Intent): Boolean = intent.getStringExtra(EXTRA_TOKEN) == ownToken(context)
+
+    fun sign(context: Context, intent: Intent): Intent = intent.putExtra(EXTRA_TOKEN, ownToken(context))
+
+    // The launcher activity is exported. Only this app can mint what its notifications ask for,
+    // including after a process restart while a notification remains visible.
     @Synchronized
-    private fun resumeToken(context: Context): String {
+    private fun ownToken(context: Context): String {
         val privatePrefs = context.getSharedPreferences("transfer_notifications", Context.MODE_PRIVATE)
         return privatePrefs.getString(EXTRA_TOKEN, null) ?: UUID.randomUUID().toString().also {
             privatePrefs.edit().putString(EXTRA_TOKEN, it).commit()

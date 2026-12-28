@@ -5,10 +5,10 @@ import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.R
 import app.avoska.Preferences
-import app.avoska.SyncNetwork
 import app.avoska.backup.GoogleBackupState
-import app.avoska.backup.ImportPreview
 import app.avoska.backup.SettingsBackup
+import app.avoska.engine.NetworkLevel
+import app.avoska.engine.SyncLevels
 import app.avoska.engine.DataUsed
 import app.avoska.engine.Device
 import app.avoska.engine.EngineStatus
@@ -16,7 +16,6 @@ import app.avoska.engine.ListSource
 import app.avoska.engine.NetworkMode
 import app.avoska.engine.SharedFolder
 import app.avoska.engine.SyncEngine
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -40,12 +39,12 @@ private const val STOP_TIMEOUT_MILLIS = 5_000L
 private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
     devices = status.devices,
     folders = status.folders,
-    syncNetwork = prefs.syncNetwork,
+    levels = prefs.levels,
     networkMode = prefs.networkServers.mode.takeUnless { prefs.networkUnreadable },
     offlineMode = prefs.offlineMode,
     playWithScreenOff = prefs.playWithScreenOff,
     backgroundSync = prefs.backgroundSync,
-    usedBytes = status.onDeviceBytes,
+    usedBytes = status.onDeviceBytes.takeIf { status.libraryRead },
     freeBytes = status.freeBytes,
     canEditDevices = status.listSource == ListSource.LIVE,
     backupToGoogle = prefs.backupToGoogle,
@@ -54,12 +53,13 @@ private fun build(status: EngineStatus, prefs: Preferences) = SettingsUiState(
 data class SettingsUiState(
     val devices: List<Device>,
     val folders: List<SharedFolder>,
-    val syncNetwork: SyncNetwork,
+    val levels: SyncLevels,
     /** Null when the saved choice could not be read. */
     val networkMode: NetworkMode?,
     val offlineMode: Boolean,
     val backgroundSync: Boolean = true,
-    val usedBytes: Long,
+    /** Null until the copies on the phone are counted. */
+    val usedBytes: Long?,
     val freeBytes: Long,
     val canEditDevices: Boolean = false,
     val playWithScreenOff: Boolean = true,
@@ -79,6 +79,8 @@ data class ItemSheet(
     val error: Int? = null,
     val removalBytes: Long? = null,
     val retryIntroducer: Boolean? = null,
+    /** The rename dialog of a computer is open. */
+    val renaming: Boolean = false,
 )
 
 class SettingsViewModel(
@@ -128,7 +130,7 @@ class SettingsViewModel(
     }
 
     fun setIntroducer(enabled: Boolean) {
-        val current = itemSheet.value?.takeUnless { it.busy || it.confirming } ?: return
+        val current = itemSheet.value?.takeUnless { it.busy || it.confirming || it.renaming } ?: return
         val device = current.item as? SettingsItem.Device ?: return
         val saving = current.copy(busy = true, error = null, retryIntroducer = null)
         itemSheet.value = saving
@@ -139,6 +141,40 @@ class SettingsViewModel(
                     busy = false,
                     retryIntroducer = enabled.takeUnless { saved },
                 )
+            }
+        }
+    }
+
+    /** The computer then offers [folderId] again. */
+    fun stopIgnoring(folderId: String) {
+        val current = itemSheet.value?.takeUnless { it.busy || it.confirming || it.renaming } ?: return
+        val device = current.item as? SettingsItem.Device ?: return
+        val saving = current.copy(busy = true, error = null)
+        itemSheet.value = saving
+        viewModelScope.launch {
+            val saved = engine.stopIgnoringFolder(device.id, folderId)
+            itemSheet.update { if (it !== saving) it else saving.copy(busy = false, error = R.string.stop_ignoring_failed.takeUnless { saved }) }
+        }
+    }
+
+    fun askRename() {
+        itemSheet.update { current ->
+            if (current?.item is SettingsItem.Device && !current.busy) current.copy(renaming = true, error = null) else current
+        }
+    }
+
+    fun cancelRename() = itemSheet.update { if (it?.busy == false) it.copy(renaming = false, error = null) else it }
+
+    /** The dialog stays, with the typed name, when it could not be saved. */
+    fun rename(name: String) {
+        val current = itemSheet.value?.takeIf { it.renaming && !it.busy } ?: return
+        val saving = current.copy(busy = true, error = null)
+        itemSheet.value = saving
+        viewModelScope.launch {
+            val saved = engine.renameDevice(current.item.id, name)
+            itemSheet.update {
+                if (it !== saving) it
+                else saving.copy(busy = false, renaming = !saved, error = R.string.rename_device_failed.takeUnless { saved })
             }
         }
     }
@@ -214,49 +250,20 @@ class SettingsViewModel(
     /** Scrolls the Backup section into view once; for screenshot scenes. */
     internal var revealBackup = false
 
+    /** Scrolls to the last row once; for screenshot scenes. */
+    internal var revealEnd = false
+
     fun setBackupToGoogle(enabled: Boolean) = settings.setBackupToGoogle(enabled)
-
-    private val backupMessage = Channel<Int>(Channel.BUFFERED)
-    val backupMessages = backupMessage.receiveAsFlow()
-
-    private val importing = MutableStateFlow<ImportPreview?>(null)
-
-    /** The checked file waiting for the user's confirmation. */
-    val importPreview: StateFlow<ImportPreview?> = importing.asStateFlow()
-
-    /** The file to export; null, with a message, while the settings cannot be read. */
-    fun exportDocument(): ByteArray? = backup.export().also { if (it == null) backupMessage.trySend(R.string.export_failed) }
-
-    fun exported(saved: Boolean) {
-        backupMessage.trySend(if (saved) R.string.export_done else R.string.export_failed)
-    }
-
-    /** [bytes]: the picked file, null when it could not be read. */
-    fun openImport(bytes: ByteArray?) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val preview = bytes?.let(backup::preview)
-            if (preview == null) backupMessage.send(R.string.import_invalid) else importing.value = preview
-        }
-    }
-
-    fun confirmImport() {
-        val preview = importing.value ?: return
-        importing.value = null
-        viewModelScope.launch(Dispatchers.IO) {
-            backupMessage.send(if (backup.import(preview.document)) R.string.import_done else R.string.import_failed)
-        }
-    }
-
-    fun cancelImport() {
-        importing.value = null
-    }
 }
 
-class SyncNetworkViewModel(private val settings: AppSettings) : ViewModel() {
-    val selected: StateFlow<SyncNetwork> = settings.preferences.map { it.syncNetwork }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), settings.preferences.value.syncNetwork)
+/** The "Sync changes on", "Download large files on" and "Large file size" screens. */
+class SyncLevelsViewModel(private val settings: AppSettings) : ViewModel() {
+    val levels: StateFlow<SyncLevels> = settings.preferences.map { it.levels }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), settings.preferences.value.levels)
 
-    fun select(network: SyncNetwork) = settings.setSyncNetwork(network)
+    fun setChanges(level: NetworkLevel) = settings.setChangesLevel(level)
+    fun setLarge(level: NetworkLevel) = settings.setLargeLevel(level)
+    fun setLargeBytes(bytes: Long) = settings.setLargeBytes(bytes)
 }
 
 /** One month of data used, newest first on the Data used screen. */

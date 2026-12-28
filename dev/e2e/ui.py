@@ -3,7 +3,7 @@
 import re
 import xml.etree.ElementTree as ET
 
-from dev.e2e.device import Failure, PKG, negate
+from dev.e2e.device import Failure, PKG, negate, waits
 
 
 def center(node):
@@ -12,31 +12,38 @@ def center(node):
 
 
 class UI:
-    def __init__(self, device, wait, log):
+    def __init__(self, device, wait, log, read=None):
         self.device = device
         self.wait = wait
         self.log = log
+        self.read = read or self.run_dump
         self.nodes = []
         self.parents = {}
         self.texts = []
 
-    def dump(self):
-        if self.device.clear_focus() is None:
-            return None
+    def run_dump(self):
         path = "/sdcard/ui.xml"
         result = self.device.read(f"uiautomator dump {path}")
         if result is None or f"dumped to: {path}" not in result:
             (self.device.out / "ui-dump-error.txt").write_text(result or "incomplete UI dump")
             return None
-        raw = self.device.read(f"cat {path}")
+        return self.device.read(f"cat {path}")
+
+    def dump(self):
+        if self.device.clear_focus() is None:
+            return None
+        raw = self.read()
+        if raw is None:
+            return None
         try:
             root = ET.fromstring(raw)
             nodes = list(root.iter("node"))
             if root.tag != "hierarchy" or not nodes:
-                return None
+                raise ValueError("no elements")
             for node in nodes:
                 center(node)
-        except (ET.ParseError, KeyError, TypeError, ValueError):
+        except (ET.ParseError, KeyError, TypeError, ValueError) as error:
+            waits.failure(["screen"], f"unreadable elements: {type(error).__name__}: {error}")
             return None
         self.nodes = nodes
         self.parents = {child: parent for parent in root.iter() for child in parent}
@@ -85,6 +92,13 @@ class UI:
         def checked():
             node = self.switch(text)
             return None if node is None else node.get("checked") == "true"
+        return self.query(checked)
+
+    def all_checked(self, *texts):
+        """Whether the switches next to [texts] are all on, in one reading of the screen."""
+        def checked():
+            nodes = [self.switch(text) for text in texts]
+            return None if None in nodes else all(node.get("checked") == "true" for node in nodes)
         return self.query(checked)
 
     def tap_node(self, node):
@@ -194,7 +208,7 @@ class UI:
                 if not ok:
                     break
             else:
-                self.log(f"CHECK ok: typed the peer's device ID into the Add a device field (attempt {attempt})")
+                self.log(f"CHECK ok: typed the peer's device ID into the field (attempt {attempt})")
                 return
             self.log(f"typing attempt {attempt} left {field_text()!r}")
         raise Failure("could not type the device ID")

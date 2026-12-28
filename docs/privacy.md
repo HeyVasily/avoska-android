@@ -11,7 +11,7 @@ This applies to Avoska (listed in Google Play as "Avoska: Files Always at Hand")
 1. What we hold: only the diagnostics reports you chose to send us by email from Settings > About and licences > Send diagnostics. Avoska has no accounts, and nothing else reaches us.
 2. To have them deleted, send an email to avoska@heyvasily.com from the address that sent the report, with the subject "Delete my data".
 3. We will do our best to delete every report from that address, and the emails that carried them, as soon as we can.
-4. Data on your phone is yours to remove at any time: Remove from device or Remove folder deletes copies, and uninstalling Avoska deletes everything it stored. The entries that Syncthing's discovery servers keep for your phone's device ID expire on their own within a short time.
+4. Data on your phone is yours to remove at any time: Remove from device or Remove folder deletes copies, and Settings > Reset Avoska… or uninstalling Avoska deletes everything it stored. The entries that Syncthing's discovery servers keep for your phone's device ID expire on their own within a short time.
 
 ## Data on your phone
 
@@ -22,7 +22,7 @@ Avoska keeps in its private app storage on your phone:
 - the positions where you stopped your videos;
 - a diagnostic event log of about the last 7 days (sync, connection and pairing events), which can include the names of files being synced.
 
-Your paired computers (device ID and name), your shared folders, which files you keep and your settings go to Android's backup with Google, encrypted on the phone with your screen lock, and move to a new phone in Android's device-to-device transfer. Settings > Back up to Google turns this off and removes the copy at the next backup. Settings > Export settings… writes the same data to a file you choose. Everything else on this list stays on the phone, including the Syncthing identity. Remove from device and Remove folder delete copies at any time; uninstalling Avoska deletes everything it stored. Save to Downloads copies a file to your phone's Download/Avoska folder at your request; that copy is yours to keep or delete.
+Your paired computers (device ID, name and whether you marked it untrusted), your shared folders, which files you keep and your settings go to Android's backup with Google, encrypted on the phone with your screen lock, and move to a new phone in Android's device-to-device transfer. The Syncthing identity goes to the backup with Google in the same encrypted form and returns only to the same phone. Settings > Back up to Google turns this off and removes the copy at the next backup. Settings > Save backup… writes the same computers, folders and settings to a file you choose, encrypted if you give it a password; with "Include this phone's ID and folder passwords" the encrypted file also holds the Syncthing identity and the folder passwords. Everything else on this list stays on the phone. Remove from device and Remove folder delete copies at any time; Settings > Reset Avoska… and uninstalling Avoska delete everything it stored. After a reset the next backup replaces the copy with Google and deletes the Syncthing identity from it. Save to Downloads copies a file to your phone's Download/Avoska folder at your request; that copy is yours to keep or delete.
 
 ## Data that travels between your devices
 
@@ -36,7 +36,7 @@ To find your devices across networks, Avoska uses Syncthing's public servers by 
 - Relay servers, run by volunteers, see the device IDs and IP addresses of the two devices they connect.
 - STUN servers see your IP address to help open a direct connection.
 
-On the local network, Avoska announces its device ID and addresses to other Syncthing devices (local discovery).
+On the local network, Avoska announces its device ID and addresses to other Syncthing devices (local discovery). Before a background sync it may send one such announcement under a random ID with no addresses, to hear whether one of your computers is nearby.
 
 You control this in Settings > Discovery and relays: keep the public servers, use your own, or turn them off. Offline mode keeps Avoska off the network entirely. Syncthing's security notes: https://docs.syncthing.net/users/security.html
 

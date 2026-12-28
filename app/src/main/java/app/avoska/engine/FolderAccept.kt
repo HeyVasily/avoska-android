@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileOutputStream
@@ -48,6 +49,69 @@ internal fun acceptNewFolder(
     } ?: throw (putError ?: IOException("the accepted folder is missing from the config"))
     finishFolderAccept(api, config, folder)
 }
+
+/**
+ * Creates the folder of [offer] under [dataRoot], or adds the offering computer to a folder that
+ * others share. [read] reads Syncthing's config without the folders being removed.
+ */
+internal fun addFolderShare(api: RestApi, offer: FolderOffer, dataRoot: File, password: String?, read: () -> ConfigSnapshot) {
+    var before = read()
+    before.folders.firstOrNull { it.id == offer.folderId && needsAcceptRecovery(it, dataRoot) }?.let {
+        finishFolderAccept(api, before, it)
+        before = read()
+    }
+    val existing = before.folders.firstOrNull { it.id == offer.folderId }
+    if (existing == null) {
+        acceptNewFolder(api, offer, File(dataRoot, folderDirName(offer.folderId)), password)
+        return
+    }
+
+    // The target share gets its password in this write. A saved pause lets recovery
+    // finish the trust change if the response or the process is lost.
+    val pauseForTrust = !password.isNullOrEmpty() && !existing.paused &&
+        isManagedFolder(existing, dataRoot) &&
+        canMarkUntrusted(before.copy(folders = before.folders - existing), offer.deviceId)
+    if (pauseForTrust) savePendingFolderAccept(File(existing.path), offer.deviceId)
+    writeFolderDevice(api, offer.folderId, offer.deviceId, password, pauseForTrust)
+    val config = read()
+    val folder = config.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }
+        ?: throw IOException("the accepted folder is missing from the config")
+    if (folder.paused && isManagedFolder(folder, dataRoot)) {
+        finishFolderAccept(api, config, folder)
+    } else {
+        reconcileAcceptedFolderTrust(api, config, folder, offer.deviceId)
+    }
+}
+
+/**
+ * Shares [folderId] with [deviceId], with [password] in the same write. The device's trust is
+ * left as it is, as in stock Syncthing: a password on the folder's device entry is enough to
+ * receive from a device that holds the folder encrypted. [writing] runs before the write, if one is needed.
+ */
+internal fun writeFolderDevice(
+    api: RestApi,
+    folderId: String,
+    deviceId: String,
+    password: String?,
+    pauseForTrust: Boolean = false,
+    requireExistingShare: Boolean = false,
+    writing: () -> Unit = {},
+): Boolean {
+    val folder = api.get("rest", "config", "folders", folderId)
+    val patch = folderDevicesPatch(folder, deviceId, password, requireExistingShare)
+    val changed = patch["devices"] != folder.jsonObject["devices"]
+    if (!changed && !pauseForTrust) return false
+    val body = if (pauseForTrust) JsonObject(patch + ("paused" to JsonPrimitive(true))) else patch
+    writing()
+    api.patch("rest", "config", "folders", folderId, body = body)
+    return true
+}
+
+internal fun needsAcceptRecovery(folder: ConfigFolder, dataRoot: File): Boolean =
+    isManagedFolder(folder, dataRoot) && (folder.paused || hasPendingFolderAccept(folder))
+
+internal fun isManagedFolder(folder: ConfigFolder, dataRoot: File): Boolean =
+    File(folder.path).absoluteFile.parentFile == dataRoot.absoluteFile
 
 /** Reconciles trust from a committed accept, then finishes the folder setup. */
 internal fun finishFolderAccept(api: RestApi, config: ConfigSnapshot, folder: ConfigFolder) {
@@ -119,4 +183,45 @@ internal fun newShareAllowed(config: ConfigSnapshot, pending: List<FolderOffer>,
     val current = pending.firstOrNull { it.folderId == offer.folderId && it.deviceId == offer.deviceId } ?: return false
     val needsPassword = current.remoteEncrypted || device.untrusted
     return !current.receiveEncrypted && needsPassword == !password.isNullOrEmpty()
+}
+
+/** The folders the phone may have before an offer that adds one more is no longer accepted by itself. */
+const val AUTOMATIC_FOLDER_LIMIT = 64
+
+/**
+ * Why [offer] is asked, or null when nothing speaks against accepting it without a question: the
+ * rule of the engine, the screens and the demo. [inUse]: whether the phone's folder of this ID is
+ * in use, null when there is none; [folders]: how many the phone has.
+ */
+internal fun askedBecause(offer: FolderOffer, untrusted: Boolean, removed: Set<String>, inUse: Boolean?, folders: Int): String? = when {
+    untrusted -> "the computer is untrusted"
+    offer.remoteEncrypted -> "the computer holds the folder encrypted"
+    offer.receiveEncrypted -> "the computer would store the phone's copy encrypted"
+    offer.folderId in removed -> "the folder was removed before"
+    // The join adds the computer's files to a list the user already keeps files of.
+    inUse == true -> "the folder is in use"
+    inUse == null && folders >= AUTOMATIC_FOLDER_LIMIT -> "the phone has $AUTOMATIC_FOLDER_LIMIT folders"
+    else -> null
+}
+
+/**
+ * Whether [offer] may be accepted without a question ([askedBecause]), by Syncthing's [config], [pending] offers
+ * and [connected] computers. The caller vouches that the user set up the computer.
+ */
+internal fun automaticAcceptAllowed(
+    config: ConfigSnapshot,
+    pending: List<FolderOffer>,
+    connected: Set<String>,
+    offer: FolderOffer,
+    removed: Set<String>,
+    dataRoot: File,
+    inUse: (String) -> Boolean,
+): Boolean {
+    val device = config.devices.firstOrNull { it.id == offer.deviceId } ?: return false
+    if (offer.deviceId !in connected) return false
+    // The same folder and computer, with the label and flags the user could see.
+    if (offer !in pending) return false
+    val folder = config.folders.firstOrNull { it.id == offer.folderId }
+    if (folder != null && !isManagedFolder(folder, dataRoot)) return false
+    return askedBecause(offer, device.untrusted, removed, folder?.let { inUse(it.id) }, config.folders.size) == null
 }

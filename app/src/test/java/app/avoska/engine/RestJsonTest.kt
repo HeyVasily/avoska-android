@@ -184,52 +184,28 @@ class RestJsonTest {
     }
 
     @Test
-    fun browseTreeIsFlattenedWithSizesAndTimes() {
-        val tree = parseTree(
-            json(
-                """
-                [{"name":"Series","modTime":"2026-11-14T17:00:00Z","size":128,"type":"FILE_INFO_TYPE_DIRECTORY",
-                  "children":[{"name":"Episode 01.mkv","modTime":"2026-11-14T17:00:01.5Z","size":2000000,"type":"FILE_INFO_TYPE_FILE"},
-                    {"name":"Empty","modTime":"2026-11-14T17:00:00Z","size":0,"type":"FILE_INFO_TYPE_DIRECTORY"}]},
-                 {"name":"a [b] {c} #d !e.txt","modTime":"2026-11-14T17:00:02Z","size":1024,"type":"FILE_INFO_TYPE_FILE"},
-                 {"name":"link","modTime":"2026-11-14T17:00:02Z","size":0,"type":"FILE_INFO_TYPE_SYMLINK"}]
-                """,
-            ),
-        )
-        val t = Instant.parse("2026-11-14T17:00:00Z").toEpochMilli()
-        assertEquals(
-            listOf(
-                RemoteEntry("Series", isDirectory = true, sizeBytes = 0, modifiedMillis = t),
-                RemoteEntry("Series/Episode 01.mkv", isDirectory = false, sizeBytes = 2_000_000, modifiedMillis = t + 1_500),
-                RemoteEntry("Series/Empty", isDirectory = true, sizeBytes = 0, modifiedMillis = t),
-                RemoteEntry("a [b] {c} #d !e.txt", isDirectory = false, sizeBytes = 1024, modifiedMillis = t + 2_000),
-            ),
-            tree,
-        )
-        assertEquals(emptyList<RemoteEntry>(), parseTree(json("[]")))
-    }
-
-    @Test
     fun eventsGiveLastIdAndChangedFolders() {
         val batch = parseEvents(
             json(
                 """
-                [{"id":7,"type":"DeviceConnected","data":{"id":"$peer"}},
+                [{"id":6,"type":"DeviceConnected","data":{"id":"$peer","deviceName":""}},
+                 {"id":7,"type":"DeviceConnected","data":{"id":"$peer","deviceName":"Home PC"}},
                  {"id":8,"type":"RemoteIndexUpdated","data":{"device":"$peer","folder":"e2e-media","items":5}},
                  {"id":9,"type":"FolderSummary","data":{"folder":"other","summary":{}}},
                  {"id":10,"type":"RemoteIndexUpdated","data":{"device":"$peer","folder":"e2e-media","items":0}}]
                 """,
             ),
-            since = 6,
+            since = 5,
         )
         assertEquals(
             EventBatch(
                 lastId = 10,
-                count = 4,
+                count = 5,
                 changedFolders = setOf("e2e-media", "other"),
                 configChanged = false,
                 peerEvents = listOf(
                     SyncthingEvent("DeviceConnected", device = peer),
+                    SyncthingEvent("DeviceConnected", device = peer, deviceName = "Home PC"),
                     SyncthingEvent("RemoteIndexUpdated", device = peer),
                     SyncthingEvent("RemoteIndexUpdated", device = peer),
                 ),
@@ -255,7 +231,7 @@ class RestJsonTest {
             since = 19,
         )
         assertEquals(23, batch.lastId)
-        assertEquals(1, batch.count) // DeviceDisconnected only
+        assertEquals(2, batch.count) // not StateChanged and Failure
         assertEquals(
             listOf(
                 SyncthingEvent("ClusterConfigReceived", device = peer),
@@ -344,6 +320,15 @@ class RestJsonTest {
         assertEquals(peer, device.str("deviceID"))
         assertEquals(JsonArray(listOf(JsonPrimitive("dynamic"))), device["addresses"])
         assertEquals(JsonPrimitive(false), device["autoAcceptFolders"])
+    }
+
+    @Test
+    fun ignoredFoldersAreReadAndOneIsTakenOut() {
+        val device = json("""{"deviceID":"$peer","ignoredFolders":[{"id":"a","label":"Films"},{"id":"b","label":""}]}""")
+        val config = parseConfig(json("""{"devices":[$device],"folders":[]}"""))
+        assertEquals(listOf(IgnoredFolder("a", "Films"), IgnoredFolder("b", "b")), config.devices.single().ignoredFolders)
+        assertEquals(listOf("b"), stopIgnoringFolderPatch(device, "a")!!["ignoredFolders"]!!.jsonArray.map { it.jsonObject.str("id") })
+        assertEquals(null, stopIgnoringFolderPatch(device, "c"))
     }
 
     @Test

@@ -35,7 +35,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * Shows a video from the device full screen. [PlaybackService] plays it, so the sound goes on when
- * the user leaves with Home or the screen turns off. Closing the player ends playback.
+ * the user leaves with Home, the screen turns off or Back closes the player. Closing it on a video that
+ * does not play ends playback.
  */
 class PlayerActivity : ComponentActivity() {
     private lateinit var container: AppContainer
@@ -54,7 +55,7 @@ class PlayerActivity : ComponentActivity() {
         container = (application as AvoskaApp).container()
         target = intent.target()
         if (target == null) {
-            stopped = true // Nothing to show, and no playback of its own to end.
+            closed = true // Nothing to show, and no playback of its own to leave.
             finish()
             return
         }
@@ -76,7 +77,6 @@ class PlayerActivity : ComponentActivity() {
             // Released, and so cancelled, when the screen went first.
             if (connection === connecting && !connecting.isCancelled) {
                 player = connecting.get().also {
-                    it.addListener(background)
                     if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) load(it)
                 }
             }
@@ -120,16 +120,6 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Playback that starts while no player screen shows, from the notification or a headset, decodes only
-     * the sound. A covered screen leaves the picture to a newer one that shows.
-     */
-    private val background = object : Player.Listener {
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying && visiblePlayers == 0) player?.let { showPicture(it, false) }
-        }
-    }
-
     private fun showPicture(player: Player, show: Boolean) {
         player.trackSelectionParameters =
             player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !show).build()
@@ -138,7 +128,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         // Here and not in onStop or onDestroy, which can run after another video has opened.
-        if (isFinishing) stopPlayback()
+        if (isFinishing && !closed) close(container.leavePlayer)
     }
 
     override fun onStop() {
@@ -152,8 +142,9 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        // Closed from the background, for example by a sync notification that opens Files.
-        if (isFinishing && !stopped) stopPlayback()
+        // Closed from the background, for example by a sync notification that opens Files. A player screen
+        // that shows by now has the playback.
+        if (isFinishing && !closed && !visible) close(container.leavePlayer)
         // A recreation clears its surface, which still shows. Otherwise the surface went with the window;
         // released first, the controller cannot clear the surface of a newer player screen when the view
         // lets it go.
@@ -161,12 +152,13 @@ class PlayerActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private var stopped = false
+    /** This screen has left the playback to the service, or ended it. */
+    private var closed = false
 
-    private fun stopPlayback() {
-        stopped = true
-        // The service saves the position at once, so the same video can open again right away.
-        container.stopPlayback()
+    /** [playback] acts in the service at once: it saves the position, so the same video can open again right away. */
+    private fun close(playback: () -> Unit) {
+        closed = true
+        playback()
         disconnect()
     }
 
@@ -181,12 +173,20 @@ class PlayerActivity : ComponentActivity() {
 
     private fun openWith(): OpenResult {
         player?.pause()
-        return FileOpener.open(this, target, chooseApp = true).also { if (it == OpenResult.OPENED) finish() }
+        return FileOpener.open(this, target, chooseApp = true).also {
+            if (it == OpenResult.OPENED) {
+                // The other player takes over.
+                close(container.stopPlayback)
+                finish()
+            }
+        }
     }
 
     companion object {
         /** Started player screens; only the main thread counts them. */
         private var visiblePlayers = 0
+
+        internal val visible: Boolean get() = visiblePlayers > 0
 
         /** In the notification's intent: show the video as it is, playing or paused. */
         private const val RETURN = "return"

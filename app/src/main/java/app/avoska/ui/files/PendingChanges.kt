@@ -1,5 +1,6 @@
 package app.avoska.ui.files
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -32,6 +34,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,11 +42,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.avoska.R
+import app.avoska.engine.ChangeProblem
 import app.avoska.engine.PhoneChange
 import app.avoska.engine.SyncEngine
 import app.avoska.open.MimeTypes
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
+import app.avoska.ui.common.formatSize
 import app.avoska.ui.common.percent
 import app.avoska.ui.pendingChangesBounds
 import kotlinx.coroutines.CoroutineScope
@@ -88,15 +93,16 @@ class PendingChangesViewModel(private val engine: SyncEngine) : ViewModel() {
 }
 
 /**
- * One line under the tabs of Files and at the top of the folder list while changes from the phone
- * wait, such as "3 changes wait for the next Sync"; it opens the Pending changes screen.
+ * A strip under the tabs of Files and at the top of the folder list while changes from the phone
+ * wait, such as "3 changes wait for the next Sync", or [requests] computers ask to connect, which
+ * make it stand out; it opens the Pending changes screen.
  */
 @Composable
-internal fun PendingChangesStrip(summary: ChangesSummary, onOpen: () -> Unit) {
-    if (summary.count == 0) return
-    val label = stringResource(R.string.pending_changes_open)
+internal fun PendingChangesStrip(summary: ChangesSummary, requests: Int, onOpen: () -> Unit) {
+    if (summary.count == 0 && requests == 0) return
+    val label = stringResource(if (requests == 0) R.string.pending_changes_open else R.string.device_requests_open)
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = if (requests == 0) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.primaryContainer,
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -110,22 +116,42 @@ internal fun PendingChangesStrip(summary: ChangesSummary, onOpen: () -> Unit) {
                 .heightIn(min = 40.dp)
                 .padding(start = 16.dp, end = 8.dp),
         ) {
-            Text(
-                summaryText(summary),
-                modifier = Modifier.weight(1f),
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                if (requests > 0) {
+                    Text(
+                        pluralStringResource(R.plurals.device_requests, requests, requests),
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (summary.count > 0) {
+                    Text(
+                        summaryText(summary),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = when {
+                            requests > 0 -> LocalContentColor.current
+                            summary.notSent > 0 || summary.failedCopies > 0 -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
             Icon(painterResource(R.drawable.ic_next), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         }
     }
 }
 
 @Composable
-fun PendingChangesScreen(viewModel: PendingChangesViewModel, onBack: () -> Unit) {
+fun PendingChangesScreen(
+    viewModel: PendingChangesViewModel,
+    onBack: () -> Unit,
+    /** The questions of computers that ask to connect, above the changes; null when none asks. */
+    deviceRequests: (@Composable () -> Unit)? = null,
+) {
     val rows by viewModel.rows.collectAsStateWithLifecycle()
     val labels by viewModel.labels.collectAsStateWithLifecycle()
     val cancelFailed by viewModel.cancelFailed.collectAsStateWithLifecycle()
@@ -145,16 +171,19 @@ fun PendingChangesScreen(viewModel: PendingChangesViewModel, onBack: () -> Unit)
             snackbarHost = { SnackbarHost(snackbar) },
             containerColor = MaterialTheme.colorScheme.background,
         ) { padding ->
-            if (rows.isEmpty() || !readable) {
-                Text(
-                    stringResource(if (readable) R.string.pending_changes_empty else R.string.changes_unreadable),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(padding).padding(24.dp),
-                )
-                return@Scaffold
-            }
             val separator = stringResource(R.string.separator)
             LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+                deviceRequests?.let { item(key = "/requests") { Column(Modifier.padding(horizontal = 12.dp)) { it() } } }
+                if (!readable || (rows.isEmpty() && deviceRequests == null)) {
+                    item(key = "/note") {
+                        Text(
+                            stringResource(if (readable) R.string.pending_changes_empty else R.string.changes_unreadable),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(24.dp),
+                        )
+                    }
+                }
+                if (!readable) return@LazyColumn
                 items(rows, key = { it.change.id }) { row ->
                     val change = row.change
                     val label = labels[change.folderId] ?: change.folderId
@@ -188,7 +217,7 @@ private fun PendingChangeItem(row: PendingChangeRow, label: String, place: Strin
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                changeStateText(row),
+                changeStateText(row, full = true),
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = changeStateColor(row),
@@ -211,9 +240,33 @@ private fun changeIcon(change: PhoneChange): Int = when {
     else -> R.drawable.ic_doc
 }
 
-/** "sent with the next Sync", "copying… 40%", "sent" or "could not copy". */
+/** Why a change was not sent, as part of a sentence: "no computer confirmed it". */
 @Composable
-internal fun changeStateText(row: PendingChangeRow): String {
+internal fun changeProblemText(problem: ChangeProblem?): String = when (problem?.reason) {
+    ChangeProblem.Reason.NO_SPACE ->
+        if (problem.neededBytes == 0L) stringResource(R.string.change_problem_space_short)
+        else stringResource(R.string.change_problem_space, formatSize(problem.neededBytes), formatSize(problem.freeBytes))
+    ChangeProblem.Reason.NOT_CONFIRMED -> stringResource(R.string.change_problem_not_confirmed)
+    ChangeProblem.Reason.STORAGE -> stringResource(R.string.change_problem_storage)
+    ChangeProblem.Reason.OTHER, null -> stringResource(R.string.change_problem_other)
+}
+
+/** The same in a few words for the one line of a Files row; null when there is nothing to name. */
+@StringRes
+private fun shortProblem(problem: ChangeProblem?): Int? = when (problem?.reason) {
+    ChangeProblem.Reason.NO_SPACE -> R.string.change_problem_space_short
+    ChangeProblem.Reason.NOT_CONFIRMED -> R.string.change_problem_not_confirmed_short
+    ChangeProblem.Reason.STORAGE -> R.string.change_problem_storage_short
+    ChangeProblem.Reason.OTHER, null -> null
+}
+
+/** "sent with the next Sync", "copying… 40%", "sent", "could not copy" or "not sent: not confirmed"; [full] has room for the details. */
+@Composable
+internal fun changeStateText(row: PendingChangeRow, full: Boolean = false): String {
+    if (row.notSent) {
+        val problem = if (full) changeProblemText(row.change.problem) else shortProblem(row.change.problem)?.let { stringResource(it) }
+        return problem?.let { stringResource(R.string.change_not_sent_because, it) } ?: stringResource(R.string.change_not_sent)
+    }
     val copy = row.copy
     return when {
         copy?.failed == true -> stringResource(R.string.change_copy_failed)
@@ -228,11 +281,11 @@ internal fun changeStateText(row: PendingChangeRow): String {
 
 @Composable
 internal fun changeStateColor(row: PendingChangeRow) =
-    if (row.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    if (row.failed || row.notSent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
 
 /** "Deleting Notes.pdf", "Renaming A to B", "Moving A to Movies / Courses". */
 @Composable
-private fun changeText(change: PhoneChange, label: String): String {
+internal fun changeText(change: PhoneChange, label: String): String {
     val name = (change.from ?: change.to).orEmpty().substringAfterLast('/')
     return when (change.shownKind) {
         ChangeKind.ADD -> stringResource(R.string.change_new, name)
@@ -279,6 +332,7 @@ private fun summaryText(summary: ChangesSummary): String {
     val count = summary.count
     val parts = listOf(
         summary.failedCopies to R.plurals.changes_copy_failed,
+        summary.notSent to R.plurals.changes_part_not_sent,
         summary.copying to R.plurals.changes_copying,
         summary.sent to R.plurals.changes_sent,
         summary.waiting to R.plurals.changes_part_waiting,
@@ -287,6 +341,7 @@ private fun summaryText(summary: ChangesSummary): String {
         .joinToString(stringResource(R.string.separator))
     val state = when (only.second) {
         R.plurals.changes_part_waiting -> return pluralStringResource(R.plurals.changes_waiting, count, count)
+        R.plurals.changes_part_not_sent -> return pluralStringResource(R.plurals.changes_not_sent, count, count)
         R.plurals.changes_copy_failed -> stringResource(R.string.change_copy_failed)
         R.plurals.changes_copying -> stringResource(R.string.change_copying)
         else -> stringResource(R.string.change_confirmed)

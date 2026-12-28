@@ -137,9 +137,17 @@ internal class EngineProbe(
             lastFetched = fetched
         }
         log("$PUBLISHED_LINE $name")
+        EngineProbeMeasure.published(fetched)
     }
 
+    override fun folderReadStarted() = EngineProbeMeasure.readStarted()
+    override fun folderTreeRead(entries: Int) = EngineProbeMeasure.treeRead(entries)
+    override fun folderReadEnded() = EngineProbeMeasure.readEnded()
+    override fun catalogueWritten(bytes: Long, startNanos: Long) = EngineProbeMeasure.catalogueWritten(bytes, startNanos)
+
     override fun requested(names: List<String>) {
+        // The journal's synced append per name would dominate a measured download of many small files.
+        if (EngineProbeMeasure.on) return
         var failure: IOException? = null
         record {
             val history = checkNotNull(requestHistory) { "debug download request journal is unavailable" }

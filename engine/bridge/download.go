@@ -128,7 +128,11 @@ func StartDownload(folder, namesJSON, targetDir string) (id string, err error) {
 		job.progress.BytesTotal += fi.Size
 	}
 	r.job = job
-	go job.run(ctx, in, folder, root, files)
+	go func() {
+		r.updateNearby(ctx)
+		go r.watchNearby(ctx)
+		job.run(ctx, in, folder, root, files)
+	}()
 	return job.id, nil
 }
 

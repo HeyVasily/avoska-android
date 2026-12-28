@@ -80,9 +80,9 @@ func TestAnnounceKnownDialsTheRememberedAddress(t *testing.T) {
 // computer DialNow paused is resumed at the next start.
 func TestDialNowRedialsBeforeTheNextAttempt(t *testing.T) {
 	p := redialPair(t, func(c *node) []string { return []string{"tcp://" + c.bepAddr} }, false)
-	// Syncthing's first dials come about 1, 3, 7, 15 and 31 seconds after the
-	// start. Past the fifth, the next one is more than ten seconds away.
-	time.Sleep(20 * time.Second)
+	// Syncthing's first dials come about 0, 5, 10, 15, 23 and 39 seconds after
+	// the start, so the next one is more than ten seconds away.
+	time.Sleep(25 * time.Second)
 	p.peer.startSubprocess()
 	if p.phone.connectedTo(p.peer) {
 		t.Fatal("connected before DialNow")

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.IOException
+import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
 
@@ -32,6 +33,8 @@ data class PhoneChange(
     val state: State = State.QUEUED,
     /** Attempts in a row that ended without a result; reset by none, cleared with the entry. */
     val failures: Int = 0,
+    /** Why the last of the [failures] ended so; null without one, or when release 0.8.0 recorded them. */
+    val problem: ChangeProblem? = null,
     /** The destination's index entry once a computer confirmed the change. */
     val result: FileIdentity? = null,
     /**
@@ -39,6 +42,11 @@ data class PhoneChange(
      * attempt ended without a result, so a cancel first checks the index.
      */
     val attempted: Boolean = false,
+    /**
+     * The phone's device IDs in the attempts, recorded with [attempted]: a restored backup can
+     * replace the ID between two attempts, and the next one still finds its own result.
+     */
+    val phoneIds: List<String> = emptyList(),
     /**
      * A delete or rename of the directory [from] with its content when queued: [files] and
      * [dirs] (its subdirectories), both relative to [from].
@@ -66,6 +74,30 @@ data class PhoneChange(
     val moves: List<Pair<String, String?>>
         get() = if (!directory) listOfNotNull(from?.let { it to to })
         else files.map { "$from/$it" to to?.let { t -> "$t/$it" } }
+}
+
+/** Why a computer does not have a change from the phone. */
+data class ChangeProblem(
+    val reason: Reason,
+    /** For [Reason.NO_SPACE]: what the change's copy needs and what was free, or 0 when not known. */
+    val neededBytes: Long = 0,
+    val freeBytes: Long = 0,
+) {
+    enum class Reason { NO_SPACE, NOT_CONFIRMED, STORAGE, OTHER }
+
+    companion object {
+        /** From the bridge's reason; one it does not name is [Reason.OTHER]. */
+        fun of(progress: ChangeProgress) = ChangeProblem(
+            when (progress.reason) {
+                "no-space" -> Reason.NO_SPACE
+                "no-confirmation" -> Reason.NOT_CONFIRMED
+                "storage-error" -> Reason.STORAGE
+                else -> Reason.OTHER
+            },
+            progress.spaceNeeded,
+            progress.spaceFree,
+        )
+    }
 }
 
 /** A folder's content for a change from the phone: [files] and subdirectories [dirs], relative to it. */
@@ -165,7 +197,7 @@ class PhoneChanges(
         if (overlaps(mutable.value.filter { it.folderId == change.folderId }, change)) {
             return Result.failure(RefusedChange(ChangeRefusal.PENDING_CHANGE))
         }
-        val entry = change.copy(id = UUID.randomUUID().toString(), failures = 0, result = null, attempted = false)
+        val entry = change.copy(id = UUID.randomUUID().toString(), failures = 0, problem = null, result = null, attempted = false, phoneIds = emptyList())
         save(mutable.value + entry)?.let { return Result.failure(it) }
         Result.success(entry)
     }
@@ -239,6 +271,8 @@ class PhoneChanges(
 
     private fun save(next: List<PhoneChange>): Exception? {
         if (!intact) return RefusedChange(ChangeRefusal.STORAGE)
+        // One entry that [load] refuses would make the whole queue unreadable.
+        if (!next.all(::validShape)) return RefusedChange(ChangeRefusal.INVALID_NAME)
         return try {
             write(file, toJson(next))
             mutable.value = next
@@ -260,7 +294,17 @@ class PhoneChanges(
                 put("size", c.size)
                 put("state", c.state.name.lowercase(Locale.ROOT))
                 if (c.failures > 0) put("failures", c.failures)
+                c.problem?.let {
+                    put("problem", buildJsonObject {
+                        put("reason", it.reason.name.lowercase(Locale.ROOT))
+                        if (it.neededBytes > 0) {
+                            put("needed", it.neededBytes)
+                            put("free", it.freeBytes)
+                        }
+                    })
+                }
                 if (c.attempted) put("attempted", true)
+                if (c.phoneIds.isNotEmpty()) put("phones", JsonArray(c.phoneIds.map(::JsonPrimitive)))
                 if (c.directory) {
                     put("directory", true)
                     put("files", JsonArray(c.files.map(::JsonPrimitive)))
@@ -291,6 +335,13 @@ class PhoneChanges(
                 fun field(key: String) = requireNotNull((r[key] as? JsonPrimitive)?.contentOrNull)
                 return FileIdentity(field("name"), requireNotNull((r["size"] as? JsonPrimitive)?.longOrNull), field("modTime"), field("version"), field("blocksHash"))
             }
+            // Only shown, so a reason this version does not know leaves the queue readable.
+            fun problem(p: JsonObject) = ChangeProblem(
+                ChangeProblem.Reason.entries.firstOrNull { it.name.equals((p["reason"] as? JsonPrimitive)?.contentOrNull, ignoreCase = true) }
+                    ?: ChangeProblem.Reason.OTHER,
+                (p["needed"] as? JsonPrimitive)?.longOrNull ?: 0,
+                (p["free"] as? JsonPrimitive)?.longOrNull ?: 0,
+            )
             fun texts(key: String) = (row[key] as? JsonArray)?.map { requireNotNull((it as? JsonPrimitive)?.contentOrNull) }.orEmpty()
             val result = (row["result"] as? JsonObject)?.let(::identity)
             PhoneChange(
@@ -298,12 +349,15 @@ class PhoneChanges(
                 folderId = requireNotNull(text("folder")),
                 kind = PhoneChange.Kind.valueOf(requireNotNull(text("kind")).uppercase(Locale.ROOT)),
                 from = text("from"),
-                to = text("to"),
+                // Release 0.8.0 queued the name as given. One that differs from the source only in its form stays.
+                to = text("to")?.let { to -> composed(to).takeIf { it != text("from") } ?: to },
                 size = (row["size"] as? JsonPrimitive)?.longOrNull ?: 0L,
                 state = PhoneChange.State.valueOf(requireNotNull(text("state")).uppercase(Locale.ROOT)),
                 failures = (row["failures"] as? JsonPrimitive)?.intOrNull ?: 0,
+                problem = (row["problem"] as? JsonObject)?.let(::problem),
                 result = result,
                 attempted = (row["attempted"] as? JsonPrimitive)?.booleanOrNull == true,
+                phoneIds = texts("phones"),
                 directory = (row["directory"] as? JsonPrimitive)?.booleanOrNull == true,
                 files = texts("files"),
                 dirs = texts("dirs"),
@@ -349,6 +403,19 @@ class PhoneChanges(
         fun destinationProblem(path: String): ChangeRefusal? =
             nameProblem(path) ?: ChangeRefusal.INVALID_NAME.takeUnless { ignoreSafe(path) }
 
+        /**
+         * [path] in the Unicode form of every name in Syncthing's index. Files from a Mac can carry
+         * decomposed names, which its ignore patterns never match.
+         */
+        fun composed(path: String): String = Normalizer.normalize(path, Normalizer.Form.NFC)
+
+        /** Syncthing never announces a file or folder of such a name; it does announce what is in the folder. */
+        private fun isTemporary(path: String): Boolean =
+            path.substringAfterLast('/').let { it.startsWith(".syncthing.") || it.startsWith("~syncthing~") }
+
+        /** Whether no attempt can send [change]: a queue of release 0.8.0 can hold such a destination. */
+        fun unsendable(change: PhoneChange): Boolean = change.to?.let { isTemporary(it) || composed(it) != it } == true
+
         /** Case-insensitive comparison, as on a computer with a case-insensitive filesystem. */
         fun foldCase(path: String): String = path.lowercase(Locale.ROOT)
 
@@ -361,7 +428,7 @@ class PhoneChanges(
         fun nameProblem(path: String): ChangeRefusal? {
             if (path.isEmpty() || path.startsWith("/") || path.endsWith("/")) return ChangeRefusal.INVALID_NAME
             val parts = path.split('/')
-            if (parts.first().startsWith(".st") || parts.last().startsWith(".syncthing.")) return ChangeRefusal.INVALID_NAME
+            if (parts.first().startsWith(".st") || isTemporary(path)) return ChangeRefusal.INVALID_NAME
             for (part in parts) {
                 if (part.isEmpty() || part == "." || part == "..") return ChangeRefusal.INVALID_NAME
                 if (part.any { it.code < 0x20 || it.code == 0x7f || it in "<>:\"\\|?*" }) return ChangeRefusal.INVALID_NAME

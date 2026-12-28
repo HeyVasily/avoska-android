@@ -11,13 +11,17 @@ import secrets
 import shlex
 import urllib.parse
 from time import monotonic
+import traceback
 
+from dev.e2e.backup import FOLDER, BackupCases, repeated_errors
 from dev.e2e.device import DEV, PKG, REFUSED, Device, Failure, evaluate, negate, waits
+from dev.e2e.screen import SCREENS, ScreenReader
 from dev.e2e.ui import UI
-from dev.resilience.peer import Peer, PeerExited, free_ports, http_request
+from dev.resilience.peer import Peer, PeerExited, http_request
 
-FOLDER = "e2e-media"
 LABEL = "Test media"
+# A second folder of the slow computer.
+MORE_FOLDER = "e2e-more"
 TIMEOUT_FILE = "a [b] {c} #d !e.txt"
 SERIES_FILES = ("Series/Episode 01.mkv", "Series/Episode 02.mkv")
 STOP_REASON_TIMEOUT = 3
@@ -31,6 +35,7 @@ MULTICAST_LOCK = "Avoska local discovery"
 # The Files banner; the status line also carries when the folder was synced.
 OFFLINE_BANNER = "Offline mode is on. The list is from the last connection."
 # The existing suite deletes Notes.pdf. Use a fixture it leaves on the peer.
+TRANSFER_IDLE = (lambda d: d["transfer"]["phase"] == "IDLE")
 PAIRING_FILE = "Café menu.txt"
 
 
@@ -40,9 +45,36 @@ def direct_local(connection):
     return bool(links) and all(link["isLocal"] and not link["type"].startswith("relay-") for link in links)
 
 
+def not_local(connection):
+    """A connected peer none of whose links Syncthing marks local."""
+    links = [connection["primary"], *connection.get("secondary", [])] if connection["connected"] else []
+    return bool(links) and not any(link["isLocal"] for link in links)
+
+
 def counter_since(snapshot, before, group, counter):
     baseline = before[group][counter] if snapshot["boot"] == before["boot"] else 0
     return snapshot[group][counter] - baseline
+
+
+def stops_without_job(log):
+    """
+    How many stops WorkManager logs of runs that it had started without the system's job, in a
+    process whose network Android then blocked. Nothing else may stop a run early.
+    """
+    jobs, blocked, count = {}, False, 0
+    for line in log.splitlines():
+        if state := re.search(r"NetworkRequestConstraintController onBlockedStatusChanged callback (true|false)", line):
+            blocked = state[1] == "true"
+        elif event := re.search(r"WM-SystemJobService: (onStartJob|onStopJob) for .*workSpecId=([0-9a-f-]+)", line):
+            jobs[event[2]] = event[1]
+        elif event := re.search(
+                r"WM-GreedyScheduler: Constraints (not met: Cancelling|met: Scheduling) work ID .*workSpecId=([0-9a-f-]+)", line):
+            if event[1].startswith("not"):
+                count += blocked and event[2] not in jobs
+                jobs.pop(event[2], None)
+            elif jobs.get(event[2]) == "onStopJob":
+                del jobs[event[2]]
+    return count
 
 
 def background_sync_restarted(snapshot, before):
@@ -75,7 +107,8 @@ class Scenario:
         self.out = out
         self.device = Device(out)
         self.waits = waits.Waits(out / "waits.jsonl")
-        self.ui = UI(self.device, self.wait, self.log)
+        self.screen = ScreenReader(self.device, self.log)
+        self.ui = UI(self.device, self.wait, self.log, self.screen.read)
         self.peer_id = os.environ["PEER_ID"]
         self.peer_dir = Path(os.environ["PEER_DIR"])
         self.phone_id = ""
@@ -203,9 +236,9 @@ class Scenario:
         self.wait_disconnected()
         self.set_peer_gate("disconnect")
 
-    def set_peer_gate(self, command):
+    def set_peer_gate(self, command, port=None):
         status, _ = waits.run(["python3", "-I", str(DEV / "e2e/peer_gate.py"), "set",
-                               os.environ["GATE_PORT"], str(command)], timeout=5)
+                               port or os.environ["GATE_PORT"], str(command)], timeout=5)
         if status != 0:
             raise Failure(f"peer gate command failed: {command}")
 
@@ -372,7 +405,7 @@ class Scenario:
 
     def paused_for_network(self):
         def paused():
-            reasons = {"Sync is set to Wi-Fi only", "No network connection"}
+            reasons = {"Waiting for Wi-Fi", "No network"}
             return self.ui.named("Sync paused") is not None and any(
                 reasons.intersection(text.splitlines()) for text in self.ui.texts
             )
@@ -403,14 +436,19 @@ class Scenario:
         value = str(enabled).lower()
         self.wait(20, f"automatic sync {state}", lambda: self.device.command("automaticSync", enabled=value))
 
+    def set_levels(self, changes, large):
+        """Sync changes on and Download large files on, as their screens set them."""
+        self.wait(20, f"levels {changes} for changes and {large} for large files",
+                  lambda: self.device.command("syncLevels", changes=changes, large=large))
+
     def synced_shown(self):
         return self.ui.query(lambda: any("Synced just now" in text for text in self.ui.texts))
 
     def select_and_sync(self, name):
-        self.wait(25, "the previous transfer has left the Sync bar", self.ui.has, "Sync")
+        self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
         self.ui.tap_switch(name)
-        self.wait(25, f"Sync enabled for {name}", self.ui.enabled, "Sync")
-        self.ui.tap("Sync")
+        self.wait(25, f"Download now enabled for {name}", self.ui.enabled, "Download now")
+        self.ui.tap("Download now")
         self.wait(30, f"UIDT starts for {name}", self.uidt_running)
 
     def matches_peer_file(self, name):
@@ -459,6 +497,7 @@ class Scenario:
         # A boot under load can leave a system app's "not responding" dialog; settling closes it.
         self.wait(600, "the emulator settles after boot", self.device.settled)
         self.wait(600, "System UI ready", self.device.system_ui_ready)
+        self.wait(30, "a navigation bar sized for this display, not left over from another size", self.device.navigation_bar_ready)
         self.startup_ready = True
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.setting("global", key, "0")
@@ -474,17 +513,34 @@ class Scenario:
         self.wait(10, "night mode is off", self.observe_text, "cmd uimode night",
                   lambda out: "Night mode: no" in out)
         self.prepare_wifi()
+        self.switch_android_backup(False)
+        self.check_google_services()
+
+    def switch_android_backup(self, enabled):
+        """Off for every scenario but those of Android's backup: the app never needs it."""
+        self.device.shell("bmgr", "enable", str(enabled).lower())
+        state = "enabled" if enabled else "disabled"
+        self.wait(20, f"Android's backup is {state}", self.observe_text, "bmgr enabled", lambda out: state in out)
+
+    def check_google_services(self):
+        """The run on the AOSP image proves that the app works without Google services; the 16 KB image has them."""
+        packages = self.device.read("pm list packages")
+        if packages is None:
+            raise Failure("could not list the installed packages")
+        google = "package:com.google.android.gms" in packages.splitlines()
+        if google and os.environ.get("AVOSKA_ADB_TRANSPORT_IMAGE") == "default":
+            raise Failure("the AOSP image has Google services")
+        self.log(f"device: Google services: {'yes' if google else 'no'}; Android's backup: off")
 
     def screenshot(self, name):
         for theme, mode in (("light", "no"), ("dark", "yes")):
             self.night_mode(mode)
-            if self.device.capture(self.out / "screens" / f"real-{name}-{theme}.png") is None:
-                raise Failure(f"could not capture {name} in {theme} mode")
+            self.wait(15, f"a screenshot of {name} in {theme} mode", self.device.capture,
+                      self.out / "screens" / f"real-{name}-{theme}.png")
         self.night_mode("no")
 
     def transfer_screenshot(self, name):
-        if self.device.capture(self.out.parent / "screenshots" / f"{name}.png") is None:
-            raise Failure(f"could not capture {name}")
+        self.wait(15, f"a screenshot of {name}", self.device.capture, self.out.parent / "screenshots" / f"{name}.png")
 
     def device_millis(self):
         ns = self.device.read("date +%s%N")
@@ -513,13 +569,45 @@ class Scenario:
         if status != 0:
             raise Failure("could not mark the crash buffer")
 
+    def log_so_far(self):
+        """
+        The device log up to now. Its record in the file can lag behind what the app already
+        reports, so a marker written last says when all before it has arrived.
+        """
+        marker = f"log-record-{secrets.token_hex(8)}"
+        self.device.require("shell", "log", "-t", "AvoskaTest", marker)
+        deadline = monotonic() + 30
+        while marker not in (log := self.log_texts()[0]):
+            if monotonic() > deadline:
+                raise Failure("the record of the device log is more than 30 s behind")
+        return log
+
+    # The device log since the start of the run and the app's own log files.
+    def log_texts(self):
+        self.log_access()
+        stream = (self.out / "logcat-stream.txt").read_text(errors="replace")
+        names = self.device.app_read("find", "files", "-maxdepth", "1", "-name", "*.log", "-type", "f")
+        texts = [self.device.app_read("cat", name) for name in (names or "").splitlines()]
+        if "Avoska" not in stream or not texts or None in texts:
+            raise Failure("could not read the logs")
+        return [stream, *texts]
+
+    def verify_app_errors(self):
+        repeated = repeated_errors(self.log_texts()[0])
+        if repeated:
+            raise Failure(f"the app logged an error again and again: {repeated}")
+        self.check("the app logged no error more than twice")
+
     def verify_crash_buffer(self):
         self.log_access()
         path = self.out / "crash.txt"
         path.write_text(self.device.require("logcat", "-d", "-b", "crash", "-v", "epoch").replace("\r", ""))
-        status, result = waits.run(
-            ["python3", "-I", str(DEV / "crash-coverage.py"), "check", str(path), self.marker, PKG], timeout=30
-        )
+        for package in (SCREENS, PKG):
+            status, result = waits.run(
+                ["python3", "-I", str(DEV / "crash-coverage.py"), "check", str(path), self.marker, package], timeout=30
+            )
+            if package == SCREENS and status == 1:
+                self.log("device: the screen reader crashed, see crash.txt: " + " / ".join(result.splitlines()[:3]))
         if status != 0:
             raise Failure(f"crash buffer check failed (status {status}): {result.strip()}")
 
@@ -546,11 +634,13 @@ class Scenario:
 
     def transfer_cases(self):
         ui, device = self.ui, self.device
-        self.wait(25, "Sync available for Notes.pdf", ui.enabled, "Sync")
+        # Wi-Fi for both, as the cases below expect: mobile data carries nothing unless a case allows it.
+        self.set_levels("WIFI", "WIFI")
+        self.wait(25, "Download now available for Notes.pdf", ui.enabled, "Download now")
         before = self.cursor()
         self.automatic_sync(True)
         self.wait(90, "Notes.pdf downloads by itself", self.matches_peer_file, "Notes.pdf")
-        self.wait(25, "the automatic sync has ended", ui.has, "Sync")
+        self.wait_probe(25, "the automatic sync has ended", TRANSFER_IDLE)
         self.wait(20, "the folder header says it was synced just now", self.synced_shown)
         self.cursor()
         self.expect("the automatic sync publishes exactly Notes.pdf without a Sync job",
@@ -592,7 +682,7 @@ class Scenario:
         self.wait(25, "resume fixture stages its first blocks", device.has_part)
         self.pause_peer()
         self.wait(15, "waiting notification after pausing the peer",
-                  self.running_notification_matches, r"android\.text=.*Waiting for a device")
+                  self.running_notification_matches, r"android\.text=.*Waiting for a computer")
         ui.go_home()
         ui.open_shade()
         self.wait(15, "notification Stop action", ui.has, "Stop")
@@ -610,10 +700,10 @@ class Scenario:
         self.wait_disconnected()
         ui.open_app()
         self.wait(45, "peer has a new connection for resume", self.peer_connected)
-        self.wait(25, "Sync resumes the pending file", ui.enabled, "Sync")
+        self.wait(25, "Download now offers the pending file", ui.enabled, "Download now")
         before_start = self.cursor()
         self.hold_transfer(0)
-        ui.tap("Sync")
+        ui.tap("Download now")
         self.wait(25, "UIDT resumes the pending file", self.uidt_running)
         self.wait_probe(25, "the resume job has started", lambda d: counter_since(d, before_start, "job", "starts") == 1)
         self.pause_peer()
@@ -623,7 +713,7 @@ class Scenario:
         self.wait(15, "Change action in the Sync bar", ui.enabled, "Change")
         self.transfer_screenshot("sync-paused")
         ui.tap("Change")
-        self.wait(15, "Change opens Sync network", ui.has, "Sync network")
+        self.wait(15, "Change opens Sync changes on", ui.has, "Sync changes on")
         ui.key("BACK")
         self.wait(15, "the paused Sync bar returns", self.paused_for_network)
         ui.open_shade()
@@ -654,13 +744,13 @@ class Scenario:
 
     def system_timeout(self):
         ui = self.ui
-        self.wait(25, "the resumed transfer has ended", ui.has, "Sync")
+        self.wait_probe(25, "the resumed transfer has ended", TRANSFER_IDLE)
         ui.tap_switch(TIMEOUT_FILE)
-        self.wait(20, "Sync available for the failure fixture", ui.enabled, "Sync")
+        self.wait(20, "Download now available for the failure fixture", ui.enabled, "Download now")
         before = self.cursor()
         # The zero-byte allowance holds the transfer while the connection stays established.
         self.hold_transfer(0)
-        ui.tap("Sync")
+        ui.tap("Download now")
         self.wait(20, "UIDT starts for failure fixture", self.uidt_running)
         self.wait_probe(20, "the connected failure fixture is running",
                         lambda d: d["job"]["starts"] > before["job"]["starts"] and d["transfer"]["phase"] == "RUNNING")
@@ -672,6 +762,7 @@ class Scenario:
                         and d["job"]["ends"] == before["job"]["ends"] + 1
                         and d["job"]["result"] == "Failed(reason=OTHER)")
         self.wait(30, "failure in Sync bar", ui.has, "Sync failed")
+        self.wait(15, "Try again in the Sync bar", ui.enabled, "Try again")
         self.transfer_screenshot("sync-failed")
         ui.open_shade()
         self.wait(15, "failure notification", ui.has, "Sync failed")
@@ -688,7 +779,7 @@ class Scenario:
         (self.peer_dir / "Notes.pdf").write_bytes(os.urandom(230000))
         self.peer_command("POST", f"/rest/db/scan?folder={FOLDER}")
         self.wait(90, "WorkManager replaces edited Notes.pdf without Sync", self.matches_peer_file, "Notes.pdf")
-        self.wait(25, "the automatic update has ended", ui.has, "Sync")
+        self.wait_probe(25, "the automatic update has ended", TRANSFER_IDLE)
         self.check("a selected file is updated by WorkManager without pressing Sync")
         self.automatic_sync(False)
         (self.peer_dir / "Notes.pdf").rename(self.peer_dir.parent / "deleted-notes.pdf")
@@ -713,7 +804,7 @@ class Scenario:
         """
         ui, device = self.ui, self.device
         name = BACKGROUND_FILE
-        self.wait(25, "the previous transfer has left the Sync bar", ui.has, "Sync")
+        self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
         self.wait(10, f"{name} is on the device", device.library_has, name)
         stops = self.cursor()["engine"]["stops"]
         ui.go_home()
@@ -723,17 +814,17 @@ class Scenario:
         self.edit_on_peer(name, BACKGROUND_BYTES)
         self.hold_transfer()
         before = self.cursor()
-        # What the periodic worker does when its 6 hours are due: WorkManager does not run a
-        # periodic worker before its time, so the period is started through its debug command.
-        self.wait(20, "a due background period starts a run that waits for charging",
-                  lambda: device.command("backgroundPeriod", tier="PERIODIC"))
+        # What the charging check does when it is due: WorkManager runs it only on its own
+        # schedule, so it is started through its debug command, as if 4 h had passed since a sync.
+        self.wait(20, "a due charging check starts a run that waits for charging",
+                  lambda: device.command("backgroundPeriod", tier="CHARGE"))
         self.wait(20, "the app process is killed", self.kill_app_process)
         self.wait(20, "the app process is gone", self.app_process_gone)
         self.battery(charging=True)
         self.wait(180, "charging starts the app process for the run", negate(self.app_process_gone))
         self.wait_probe(60, "the run works in the new process with Avoska closed",
                         lambda d: d["boot"] != before["boot"] and d["worker"]["starts"] == 1
-                        and d["worker"]["tier"] == "PERIODIC" and not d["session"]["visible"])
+                        and d["worker"]["tier"] == "CHARGE" and not d["session"]["visible"])
         self.wait(150, "the background run stages the edited file", device.has_part, (FOLDER, name))
         self.wait(30, "the background notification shows files and sizes",
                   self.notification_matches, "711", r"android\.text=.*0 of 1 file · ")
@@ -754,7 +845,7 @@ class Scenario:
         self.wait(10, "the part remains after the kill", device.has_part, (FOLDER, name))
         self.wait_probe(120, "the interrupted run works again in the new process",
                         lambda d: d["boot"] != before_kill["boot"] and d["worker"]["starts"] == 1
-                        and d["worker"]["tier"] == "PERIODIC" and d["transfer"]["phase"] == "RUNNING"
+                        and d["worker"]["tier"] == "CHARGE" and d["transfer"]["phase"] == "RUNNING"
                         and not d["session"]["visible"])
         self.wait(60, "the run has a connection after the kill", self.peer_connected)
         self.check("a run whose process is killed mid-file starts again by itself and keeps its part")
@@ -769,18 +860,26 @@ class Scenario:
         self.wait_disconnected()
         self.hold_transfer()
         stopped = self.cursor()
+        logged = len(self.log_texts()[0])
         self.battery(charging=True)
+        # WorkManager may start the run in the process that is still alive, before the system's job.
+        # Android soon takes the network from such a process, which stops the run until the job starts it.
         self.wait_probe(180, "charging again starts the run again",
-                        lambda d: counter_since(d, stopped, "worker", "starts") == 1
+                        lambda d: counter_since(d, stopped, "worker", "starts") >= 1
                         and d["transfer"]["phase"] == "RUNNING" and d["transfer"]["kind"] == "UPDATE")
-        self.wait(60, "the run has a connection again", self.peer_connected)
+        self.wait(120, "the run has a connection again", self.peer_connected)
+        connected = self.cursor()
+        blocked = stops_without_job(self.log_so_far()[logged:])
+        self.expect(f"no run ends before that, and only the {blocked} without the system's job are stopped",
+                    lambda d: counter_since(d, stopped, "worker", "ends") == 0
+                    and counter_since(d, stopped, "worker", "stops") <= blocked)
         device.shell("svc", "wifi", "disable")
         self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
         # WorkManager stops the run for its network, unless the run paused for it first.
         self.wait_probe(60, "leaving the allowed network ends the run and its session",
-                        lambda d: (counter_since(d, stopped, "worker", "stops") == 1
+                        lambda d: (counter_since(d, connected, "worker", "stops") == 1
                                    and d["worker"]["stopReason"] == STOP_REASON_CONSTRAINT_CONNECTIVITY
-                                   or counter_since(d, stopped, "worker", "ends") == 1
+                                   or counter_since(d, connected, "worker", "ends") == 1
                                    and d["worker"]["result"] == "Paused(reason=NETWORK)")
                         and d["session"]["holds"] == 0 and not d["engine"]["running"])
         self.check("leaving the allowed network ends a periodic run")
@@ -791,6 +890,13 @@ class Scenario:
         self.wait_disconnected()
         self.open_peer_gate()
         self.metered_handoff(name)
+        # Shared while Avoska is closed: the run that ends below tells about it.
+        shared = self.peer_dir.with_name("shared-in-background")
+        shared.mkdir()
+        self.peer_command("PUT", f"/rest/config/folders/{shared.name}", {
+            "id": shared.name, "label": "Attic photos", "path": str(shared), "type": "sendreceive", "fsWatcherEnabled": False,
+            "devices": [{"deviceID": device_id} for device_id in (self.peer_id, self.phone_id)],
+        })
         device.shell("svc", "wifi", "enable")
         self.wait(15, "Wi-Fi is on", self.wifi_on)
         self.wait(240, "the edited file arrives in the background", self.matches_peer_file, name)
@@ -798,6 +904,10 @@ class Scenario:
                         lambda d: sync_published_with_reuse(d, before, name)
                         and d["worker"]["result"] == "Finished(files=1)" and not d["session"]["visible"])
         self.check("the periodic run resumes from its part when charging and Wi-Fi return, with Avoska closed")
+        self.wait(15, "the notification of the folder shared meanwhile",
+                  self.notification_matches, "722", r"android\.title=.* shares “Attic photos”")
+        self.check("a folder shared while Avoska is closed is told about once the background run ends")
+        self.peer_command("DELETE", f"/rest/config/folders/{shared.name}")
         self.battery(charging=True)
         device.shell("dumpsys", "battery", "reset")
         self.wait_disconnected()
@@ -809,7 +919,7 @@ class Scenario:
         """With background use restricted, leaving the app says that an update waits; Sync now syncs."""
         ui, device = self.ui, self.device
         name = BACKGROUND_FILE
-        self.wait(25, "the previous transfer has left the Sync bar", ui.has, "Sync")
+        self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
         self.edit_on_peer(name, 1048576)
         self.wait_probe(60, f"the phone lists the new {name} as waiting",
                         lambda d: d["reconcile"]["auto"].get(FOLDER, 0) >= 1)
@@ -837,11 +947,11 @@ class Scenario:
         ui, device = self.ui, self.device
         ui.tap_switch("Series")
         self.wait(15, "the fresh Series fixture is selected", ui.checked, "Series")
-        self.wait(25, "Sync available for Series", ui.enabled, "Sync")
+        self.wait(25, "Download now available for Series", ui.enabled, "Download now")
         before = self.cursor()
         self.wait(15, "the Series fixture has no previous parts", negate(lambda: self.series_has_part(with_bytes=False)))
         self.hold_transfer()
-        ui.tap("Sync")
+        ui.tap("Download now")
         self.wait(25, "UIDT starts for Series", self.uidt_running)
         self.wait(25, "the active Series job stages a fresh episode", self.series_has_part)
         self.pause_peer()
@@ -854,7 +964,7 @@ class Scenario:
         self.expect("deselecting during Sync finishes with zero publications",
                     lambda d: d["job"]["result"] == "Finished(files=0)"
                     and d["downloads"]["published"] == before["downloads"]["published"])
-        self.wait(20, "the Sync bar returns to idle", ui.has, "Sync")
+        self.wait_probe(20, "the transfer is idle again", TRANSFER_IDLE)
         for name in ("Episode 01.mkv", "Episode 02.mkv"):
             self.wait(10, f"no copy of {name} remains", negate(device.library_has), name)
         self.wait(20, "the peer is still paused after the job finishes", self.peer_paused)
@@ -879,11 +989,11 @@ class Scenario:
     def sizes_case(self):
         ui = self.ui
         sizes = os.environ["E2E_SIZES"].split()
-        self.wait(25, "the previous transfer has left the Sync bar", ui.has, "Sync")
+        self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
         ui.tap_switch("Sizes")
-        self.wait(25, "Sync enabled for Sizes", ui.enabled, "Sync")
+        self.wait(25, "Download now enabled for Sizes", ui.enabled, "Download now")
         before = self.cursor()
-        ui.tap("Sync")
+        ui.tap("Download now")
         self.wait_probe(30, "the Sync job for Sizes starts", lambda d: d["job"]["starts"] > before["job"]["starts"])
         for size in sizes:
             self.wait(60, f"Sizes/{size}.bin matches the peer", self.matches_peer_file, f"Sizes/{size}.bin")
@@ -895,6 +1005,103 @@ class Scenario:
         ui.tap("Remove")
         self.wait(20, "an empty library, catalogue and removal journal after Sizes", self.removal_settled)
         self.check("deselecting Sizes removes its files")
+
+    def mobile_data_case(self):
+        """
+        Wi-Fi off, mobile data on, with the default levels (changes on Wi-Fi + mobile, large files on
+        Wi-Fi), and the computer reached on a routed address the phone does not count as local:
+        small files arrive by themselves, large ones wait and the bar says so; Download now asks
+        once and then fetches them over mobile data, leaving the setting as it was.
+        """
+        ui, device = self.ui, self.device
+        large = [path.split("/", 1)[1] for path in SERIES_FILES]
+        sizes = os.environ["E2E_SIZES"].split()
+        self.wait_probe(25, "the previous transfer has ended", TRANSFER_IDLE)
+        device.shell("svc", "data", "enable")
+        device.shell("svc", "wifi", "disable")
+        self.wait(15, "Wi-Fi is off", negate(self.wifi_on))
+        self.wait(60, "mobile data is the default network", self.metered_default)
+        try:
+            self.peer_not_local()
+            self.set_levels("WIFI_MOBILE", "WIFI")
+            self.wait(120, "a connection to the peer over mobile data", self.peer_connected)
+            self.wait(30, "the phone's link to the peer is not local", device.phone_holds,
+                      "/rest/system/connections", lambda d: not_local(d["connections"][self.peer_id]))
+            self.automatic_sync(True)
+            ui.tap_switch("Sizes")
+            ui.tap_switch("Series")
+            self.wait(15, "Sizes and Series are selected", ui.all_checked, "Sizes", "Series")
+            for size in sizes:
+                self.wait(120, f"Sizes/{size}.bin arrives over mobile data", self.matches_peer_file, f"Sizes/{size}.bin")
+            self.wait_probe(60, "the automatic run has ended", TRANSFER_IDLE)
+            self.wait(30, "the bar says large files wait for Wi-Fi", ui.has, "Large files wait for Wi-Fi")
+            for name in large:
+                self.wait(10, f"{name} waits for Wi-Fi", negate(device.library_has), name)
+            self.check("on mobile data small files arrive by themselves and large files wait for Wi-Fi")
+
+            self.automatic_sync(False)
+            ui.tap("Download now")
+
+            def asks():
+                return ui.query(lambda: any(text.startswith("Download ") and text.endswith(" over mobile data?")
+                                            for text in ui.texts))
+            self.wait(15, "Download now asks before using mobile data", asks)
+            self.transfer_screenshot("once-dialog")
+            before = self.cursor()
+            ui.tap("Download")
+            self.wait_probe(30, "the Sync job starts after the answer", lambda d: counter_since(d, before, "job", "starts") == 1)
+            for name in SERIES_FILES:
+                self.wait(240, f"{name} arrives over mobile data", self.matches_peer_file, name)
+            self.wait_probe(30, "the Sync job ends", lambda d: counter_since(d, before, "job", "ends") == 1)
+            self.expect("the one-time Sync fetched the large files",
+                        lambda d: d["job"]["result"] == f"Finished(files={len(SERIES_FILES)})")
+            self.check("Download now asks once and fetches large files over mobile data")
+        finally:
+            self.automatic_sync(False)
+            self.peer_local_again()
+            device.shell("svc", "wifi", "enable")
+            self.wait(30, "Wi-Fi is on", self.wifi_on)
+            device.shell("svc", "data", "disable")
+            if os.environ["PEER_ON_LINK"] != "1":
+                # The peer still holds the links made over mobile data; on-link, the routed gate cut them.
+                # Not before mobile data is gone, or the phone could dial over it again.
+                self.wait(60, "mobile data is no longer the default network", negate(self.metered_default))
+                self.set_peer_gate("disconnect")
+            self.set_levels("WIFI", "WIFI")
+        self.deselect_with_dialog("Series")
+        ui.tap("Remove")
+        self.deselect_with_dialog("Sizes")
+        ui.tap("Remove")
+        self.wait(30, "an empty library, catalogue and removal journal after the mobile data case", self.removal_settled)
+
+    def peer_not_local(self):
+        """
+        The phone reaches the peer only on its routed address: the on-link gate turns the phone
+        away, and in broker mode the routed address leaves alwaysLocalNets for the case.
+        """
+        address = f"tcp://{os.environ['PEER_WAN_BEP']}"
+        if os.environ["PEER_ON_LINK"] == "1":
+            self.set_peer_gate("open", port=os.environ["WAN_GATE_PORT"])
+            self.set_peer_gate("refuse")
+        else:
+            self.wait(30, "the routed peer address is no longer listed as local", self.patch_phone_config,
+                      "/rest/config/options", "alwaysLocalNets", [])
+            # The peer still holds the links lost with Wi-Fi, and turns new ones away while it does.
+            self.set_peer_gate("disconnect")
+        self.wait(30, f"the phone holds the routed peer address {address}", self.patch_phone_config,
+                  f"/rest/config/devices/{self.peer_id}", "addresses", [address])
+
+    def peer_local_again(self):
+        """
+        Undoes peer_not_local: the on-link static address, alwaysLocalNets and an open gate. The
+        routed gate turns the phone away from then on, so later cases see only local links.
+        """
+        self.set_static_peer_address()
+        if os.environ["PEER_ON_LINK"] == "1":
+            self.set_peer_gate("refuse", port=os.environ["WAN_GATE_PORT"])
+            self.set_peer_gate("open")
+        else:
+            self.peer_address_local()
 
     def file_names(self):
         names = {path.split("/", 1)[0] for path in os.environ["E2E_PEER_NAMES"].splitlines()
@@ -912,9 +1119,18 @@ class Scenario:
         pid = self.device.snapshot["pid"]
         if type(pid) is not int or pid <= 0:
             raise Failure(f"invalid app process ID {pid!r}")
-        maps = self.device.app_read("cat", f"/proc/{pid}/maps")
+        def read():
+            return waits.explain(lambda: self.device.app_read("cat", f"/proc/{pid}/maps"))
+        maps, why = read()
         if maps is None:
-            raise Failure("could not read the app memory mappings")
+            # adb can lose its connection to the emulator for a moment; then the read says nothing of the app.
+            self.waits.until(30, "the device answers after an unread memory map",
+                             lambda: None if self.device.completed(f"pidof {PKG}") is None else True)
+            maps, why = read()
+        if maps is None:
+            answer, unread = waits.explain(lambda: self.device.completed(f"pidof {PKG}"))
+            now = f"unknown: {unread}" if answer is None else answer[1].decode("utf-8", "replace").strip() or "none"
+            raise Failure(f"could not read the app memory mappings of pid {pid}: {why}; app processes now: {now}")
         (self.out / "maps.txt").write_text(maps)
         start, end = map(int, os.environ["GOJNI_RANGE"].split(":"))
         for line in maps.splitlines():
@@ -948,10 +1164,15 @@ class Scenario:
         return evaluate(self.peer("GET", f"/rest/config/folders/{FOLDER}", backend=backend),
                         lambda folder: any(device["deviceID"] == self.phone_id for device in folder["devices"]))
 
-    def add_peer_in_ui(self, peer_id=None, *, untrusted=False):
+    def add_peer_in_ui(self, peer_id=None, *, untrusted=False, another=False):
+        """Types the ID on the first screen, or on Your computers for [another] computer."""
         ui, device = self.ui, self.device
         peer_id = self.peer_id if peer_id is None else peer_id
-        self.wait(30, "Add a device screen", ui.has, "Add device")
+        if another:
+            ui.scroll("down", "Enter an ID by hand")
+            ui.tap("Enter an ID by hand")
+            ui.scroll("down", "Add device")
+        self.wait(30, "the form for a device ID", ui.has, "Add device")
         if untrusted:
             ui.tap("Advanced")
             ui.tap_switch("Untrusted device")
@@ -1097,26 +1318,18 @@ class Scenario:
             self.wait(20, f"{screen} after checking Settings", ui.has, screen)
 
         verify_settings("Your computers")
-        ui.tap("Add another computer")
-        self.wait(20, "Add another computer opens Add a device", ui.has, "Add a device")
-        verify_settings("Add a device")
-        ui.tap("Show my device ID")
-        self.wait(20, "My device ID screen", ui.has, "My device ID")
-        verify_settings("My device ID")
-        ui.tap("Back")
-        self.wait(20, "Add a device after closing My device ID", ui.has, "Add a device")
-        ui.tap("Back")
-        self.wait(20, "Your computers after closing the Add a device form", ui.has, "Your computers")
         self.accept_phone()
         self.share_with_phone()
-        self.wait(60, "the untrusted computer's offer opens Confirm on your computer", ui.has, "Confirm on your computer")
-        verify_settings("Confirm on your computer")
+        self.wait(60, "Your computers asks about the untrusted computer's offer", ui.enabled, "Accept")
+        verify_settings("Your computers")
         ui.tap("Accept")
         self.wait(20, "the untrusted offer opens Folder password", ui.has, "Folder password")
         verify_settings("Folder password")
         ui.tap("Back")
-        ui.tap("Use another ID")
-        self.wait(30, "removing the untrusted computer returns to Add a device", ui.has, "Add a device")
+        self.wait(20, "Your computers after closing Folder password", ui.has, "Your computers")
+        ui.scroll("down", "Remove Test computer")
+        ui.tap("Remove Test computer")
+        self.wait(30, "removing the only computer returns to the first screen", ui.has, "Add a device")
         self.add_peer_in_ui()
         self.set_static_peer_address()
         self.paired_files()
@@ -1129,15 +1342,16 @@ class Scenario:
 
         def file_list():
             last_ui[:] = ui.texts
-            return ui.named(LABEL) is not None and ui.named(PAIRING_FILE) is not None
+            return ui.named(LABEL) is not None and ui.named("Keep on device") is not None
 
         peer_id = self.peer_id if backend is None else backend.device_id
         self.wait(90, "the phone connected after the peer shared the folder", self.peer_connected, backend)
         self.wait(30, "the phone sees the peer's folder offer or has already accepted it", self.phone_sees_share, peer_id)
         try:
-            self.wait(60, f"Files opens automatically and lists {PAIRING_FILE}", ui.query, file_list)
+            self.wait(60, "Files opens automatically and lists the folder", ui.query, file_list)
         except waits.Timeout as error:
             raise Failure(f"{error}. Last complete UI labels: {last_ui!r}") from error
+        ui.scroll("down", PAIRING_FILE)
         self.wait(15, f"{PAIRING_FILE} is absent before it is selected", negate(self.device.library_has), PAIRING_FILE)
         ui.tap_switch(PAIRING_FILE)
         self.wait(60, f"{PAIRING_FILE} downloads by itself with the peer's SHA-256", self.matches_peer_file, PAIRING_FILE)
@@ -1161,17 +1375,15 @@ class Scenario:
         except Failure as error:
             self.log(f"could not capture {name}: {error}")
 
-    def two_computers(self, *, cold_start):
+    def two_computers(self):
+        """Both are added at once; the slow one accepts the phone after the user has gone on to Files."""
         peers = {}
-        variant = "cold" if cold_start else "both-offline"
         try:
-            # Keep each listener address across a stop/start, like the operator's two computers.
-            for index, port in enumerate(free_ports(2), start=1):
-                name = f"Pairing computer {index}"
-                peer = Peer(self.out / "peer.test", Path(os.environ["PEER_RUN"]) / f"{variant}-{index}",
-                            os.environ["BIND_IP"], os.environ["HOST_IP"], self.out / f"{variant}-peer-{index}.log")
+            for name in ("Fast computer", "Slow computer"):
+                slug = name.split()[0].lower()
+                peer = Peer(self.out / "peer.test", Path(os.environ["PEER_RUN"]) / f"two-{slug}",
+                            os.environ["BIND_IP"], os.environ["HOST_IP"], self.out / f"two-{slug}-peer.log")
                 peers[name] = peer
-                peer.listen = f'tcp://{os.environ["BIND_IP"]}:{port}'
                 peer.launch()
                 self.wait(30, f"{name} starts Syncthing", peer.listeners_ready)
                 status = peer.rest("GET", "/rest/system/status", expected=dict)
@@ -1185,55 +1397,55 @@ class Scenario:
                     "id": FOLDER, "label": LABEL, "path": str(folder), "type": "sendreceive",
                     "fsWatcherEnabled": False,
                 }, backend=peer)
+            fast, slow = peers.values()
+            more = Path(slow.folder).with_name("more")
+            more.mkdir()
+            self.peer_command("PUT", f"/rest/config/folders/{MORE_FOLDER}", {
+                "id": MORE_FOLDER, "label": "More media", "path": str(more), "type": "sendreceive", "fsWatcherEnabled": False,
+            }, backend=slow)
+            ui = self.ui
 
             self.reset_phone()
             self.peer_address_local()
-            for index, (name, peer) in enumerate(peers.items()):
-                if index:
-                    self.ui.tap("Add another computer")
-                self.add_peer_in_ui(peer.device_id)
+            for name, peer in peers.items():
+                self.add_peer_in_ui(peer.device_id, another=peer is slow)
                 self.set_static_peer_address(peer)
-                self.wait(45, f"{name} sees the phone as a pending device", self.peer_sees_pending_phone, peer)
-                self.accept_phone(peer)
-                self.wait(60, f"{name} accepted and connected to the phone", self.peer_connected, peer)
+                self.wait(60, f"{name} sees the phone as a pending device", self.peer_sees_pending_phone, peer)
+            # The instruction is open while a computer waits; closed, the rows fit the screen.
+            ui.scroll("up", "How to approve this phone")
+            ui.tap("How to approve this phone")
+            self.accept_phone(fast)
+            self.share_with_phone(fast)
 
             def rows():
-                labels = self.ui.texts
-                if "Your computers" not in labels or "Back" in labels or any(name not in labels for name in peers):
-                    return {}
-                return {name: labels[labels.index(name) + 1] for name in peers if labels.index(name) + 1 < len(labels)}
+                """The line under each computer's name."""
+                labels = ui.texts
+                names = ("Fast computer", slow.device_id.split("-", 1)[0] + "…")
+                return [labels[labels.index(name) + 1] if name in labels[:-1] else None for name in names]
 
-            self.wait(30, "Your computers lists both connected peers", self.ui.query,
-                      lambda: rows() == dict.fromkeys(peers, "Connected"))
-            first, second = sorted(peers, key=self.ui.texts.index)
-            self.log(f"Your computers lists {first} first and {second} second")
-            peers[first].stop()
+            self.wait(90, "the fast computer is ready and the slow one waits for approval", ui.query,
+                      lambda: rows() == ["Ready · 1 folder", "Found. Waiting for approval"])
+            ui.scroll("down", LABEL)
+            self.check(f"Your computers: {rows()}")
 
-            def offline(status):
-                return status.startswith("Offline, last seen ") or status == "Not connected yet"
-
-            if cold_start:
-                self.wait(30, "the first computer is offline and the second is connected", self.ui.query,
-                          lambda: offline(rows().get(first, "")) and rows().get(second) == "Connected")
-                self.check(f"Your computers states before the kill: {rows()}")
-                self.kill_pairing_process()
-                self.share_with_phone(peers[second])
-                self.wait(20, "the app process is still gone after the second peer shares", self.process_stopped)
-                self.ui.open_app()
-            else:
-                # Save the share before the offline check so starting the second computer is
-                # the only action that makes its offer available to the visible app.
-                self.ui.go_home()
-                self.wait(30, f"{second} sees the phone disconnect at Home", negate(self.peer_connected), peers[second])
-                self.share_with_phone(peers[second])
-                peers[second].stop()
-                self.ui.open_app()
-                self.wait(40, "Your computers lists both peers with an offline state", self.ui.query,
-                          lambda: len(rows()) == 2 and all(offline(status) for status in rows().values()))
-                self.check(f"Your computers states with both peers stopped: {rows()}")
-                peers[second].launch_configured()
-                self.wait(30, f"{second} starts with its saved configuration", peers[second].listeners_ready)
-            self.paired_files(peers[second])
+            ui.tap("Open files")
+            self.wait(30, "Files asks to finish the setup", ui.has, "Finish setup")
+            self.kill_pairing_process()
+            ui.open_app()
+            self.wait(60, "Files still asks to finish the setup after a restart", ui.has, "Finish setup")
+            self.accept_phone(slow)
+            self.peer_command("PATCH", f"/rest/config/folders/{MORE_FOLDER}", {
+                "devices": [{"deviceID": device_id} for device_id in (slow.device_id, self.phone_id)],
+            }, backend=slow)
+            self.share_with_phone(slow)
+            self.wait(120, "the phone's folder has both computers without a tap", self.device.phone_holds,
+                      f"/rest/config/folders/{FOLDER}", lambda folder:
+                      {fast.device_id, slow.device_id} <= {device["deviceID"] for device in folder["devices"]})
+            self.wait(30, "the slow computer's other folder comes without a tap too", self.device.phone_holds,
+                      f"/rest/config/folders/{MORE_FOLDER}", lambda folder:
+                      slow.device_id in {device["deviceID"] for device in folder["devices"]})
+            self.wait(30, "Files no longer asks to finish the setup", negate(ui.has), "Finish setup")
+            self.paired_files(slow)
         finally:
             for peer in peers.values():
                 peer.stop()
@@ -1244,9 +1456,12 @@ class Scenario:
             ("leave and confirm later (Home)", lambda: self.confirm_after_leaving("HOME")),
             ("restart while pending", self.confirm_during_process_death),
             ("Settings during first run", self.settings_while_pairing),
-            ("two computers (cold start with the second sharing)", lambda: self.two_computers(cold_start=True)),
-            ("two computers (both offline, then the second starts)", lambda: self.two_computers(cold_start=False)),
+            ("two computers, one slow", self.two_computers),
         )
+        return self.run_cases("Interrupted pairing", "case", cases)
+
+    def run_cases(self, title, prefix, cases):
+        """Runs every case on its own, whatever became of the one before. Returns the names of the failed ones."""
         start = monotonic()
         failed = []
         for number, (name, confirm) in enumerate(cases, start=1):
@@ -1254,14 +1469,20 @@ class Scenario:
             self.log(f"SCENARIO start: {name}")
             try:
                 confirm()
-            except (Failure, PeerExited, waits.Timeout) as error:
+            except Exception as error:
                 failed.append(name)
+                if not isinstance(error, (Failure, PeerExited, waits.Timeout)):
+                    traceback.print_exc()
+                    error = f"unexpected {type(error).__name__}: {error}"
                 self.log(f"CHECK FAILED: {name}: {error}")
-                self.capture_pairing_failure(f"case-{number}")
+                self.capture_pairing_failure(f"{prefix}-{number}")
             result = "failed" if name in failed else "passed"
             self.log(f"SCENARIO {result}: {name} ({monotonic() - case_start:.1f} s)")
-        self.log(f"Interrupted pairing added {monotonic() - start:.1f} s")
+        self.log(f"{title} added {monotonic() - start:.1f} s")
         return failed
+
+    def backup_cases(self):
+        return self.run_cases("Backup and restore", "backup", BackupCases(self, PAIRING_FILE).cases())
 
     def verify_selective_sync(self):
         ui, device = self.ui, self.device
@@ -1317,7 +1538,7 @@ class Scenario:
                     and d["engine"]["stops"] == before["stops"] + 1)
         ui.key("BACK")
         self.wait(20, "Settings after saving Off", ui.has, "Show my device ID")
-        ui.scroll("up", "Sync network")
+        ui.scroll("up", "Sync changes on")
         self.check("Discovery and relays Off restarts Syncthing once and reconnects the static peer")
 
     def verify_idle_sessions(self):
@@ -1378,7 +1599,13 @@ class Scenario:
 
     def run(self):
         device = self.device
-        self.log(f"lane={self.lane} timeout_scale={self.waits.scale:g} delay_seed={self.delay_seed}")
+        scenarios = os.environ.get("E2E_SCENARIOS", "all")
+        if scenarios not in ("all", "main", "backup", "upgrade"):
+            raise Failure(f"unknown E2E_SCENARIOS {scenarios!r}")
+        apk = os.environ.get("E2E_VLC_APK")
+        if apk and scenarios in ("backup", "upgrade"):
+            raise Failure("E2E_VLC_APK runs VLC playback alone, without the scenarios E2E_SCENARIOS asks for")
+        self.log(f"lane={self.lane} scenarios={scenarios} timeout_scale={self.waits.scale:g} delay_seed={self.delay_seed}")
         self.device_setup()
         self.log(f"device: {device.shell('getprop', 'ro.build.fingerprint').strip()}")
         abi = device.shell("getprop", "ro.product.cpu.abi").strip()
@@ -1388,13 +1615,36 @@ class Scenario:
         device.adb("uninstall", PKG)
         device.require("install", "-t", os.environ["APK"], timeout=300)
         self.check("debug APK installed")
+        self.screen.start()
+        self.wait(60, "the screen reader answers", self.ui.dump)
+        device.shell("am", "force-stop", SCREENS)
+        self.wait(60, "the screen reader answers again", self.ui.dump)
+        self.check("the screen reader comes back after its process is killed")
         device.shell("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
         demo = ("am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command")
         device.shell(*demo, "enter")
         device.shell(*demo, "clock", "-e", "hhmm", "1200")
         device.shell(*demo, "notifications", "-e", "visible", "false")
         self.start_log_record()
-        apk = os.environ.get("E2E_VLC_APK")
+        if scenarios == "upgrade":
+            from dev.e2e.upgrade import Upgrade
+            Upgrade(self, PAIRING_FILE).run()
+            self.log("SCENARIO passed: upgrade")
+        failed = self.main_scenarios(apk) if scenarios in ("all", "main") else []
+        if not apk and scenarios != "upgrade":
+            if scenarios != "main":
+                self.wait(20, "Android's backup stayed off until its scenarios", self.observe_text, "bmgr enabled",
+                          lambda out: "disabled" in out)
+                failed += self.backup_cases()
+            failed += self.run_cases("The log check", "log", [("no repeated error of the app", self.verify_app_errors)])
+        self.verify_crash_buffer()
+        self.check("no crash in the crash buffer")
+        device.shell(*demo, "exit")
+        if failed:
+            raise Failure(f"scenarios failed: {', '.join(failed)}")
+
+    def main_scenarios(self, apk):
+        """Everything but the backup scenarios, or VLC playback alone. Returns the names of the failed cases."""
         self.pair(playback=bool(apk))
         if apk:
             from dev.e2e.vlc import Playback
@@ -1404,15 +1654,11 @@ class Scenario:
             self.transfer_cases()
             self.deselect_cases()
             self.sizes_case()
+            self.mobile_data_case()
             self.verify_idle_sessions()
         self.verify_direct_history()
         self.log("SCENARIO passed: " + ("VLC playback" if apk else "existing Syncthing checks"))
-        failed = [] if apk else self.interrupted_pairing_cases()
-        self.verify_crash_buffer()
-        self.check("no crash in the crash buffer")
-        device.shell(*demo, "exit")
-        if failed:
-            raise Failure(f"interrupted pairing scenarios failed: {', '.join(failed)}")
+        return [] if apk else self.interrupted_pairing_cases()
 
 
 def main():
@@ -1424,7 +1670,10 @@ def main():
     except (Failure, waits.Timeout) as error:
         scenario.log(f"CHECK FAILED: {error}")
     finally:
-        success = scenario.collect_diagnostics(success)
+        try:
+            success = scenario.collect_diagnostics(success)
+        finally:
+            scenario.screen.stop()
     if success:
         scenario.log("E2E PASSED")
     return 0 if success else 1

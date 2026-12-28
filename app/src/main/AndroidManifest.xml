@@ -116,5 +116,10 @@
         <receiver
             android:name=".transfer.TransferActionReceiver"
             android:exported="false" />
+        <!-- Receives nothing: whether it is enabled says that a reset cleared the app's data. -->
+        <receiver
+            android:name=".backup.ResetRecord"
+            android:enabled="false"
+            android:exported="false" />
     </application>
 </manifest>

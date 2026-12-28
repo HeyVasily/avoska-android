@@ -65,6 +65,18 @@ interface SyncEngine {
 
     // User-initiated transfer lifecycle.
     fun startSync(): Boolean
+
+    /**
+     * A Sync that may also carry [classes] on the current network once, whatever the levels say:
+     * the permission ends with the Sync, on another network or with a change of the levels.
+     */
+    fun syncOnce(classes: Set<TransferClass>): Boolean = startSync()
+
+    /**
+     * Allows changes on the current network while the returned release is not called, whatever the
+     * levels say: pairing and the first-run wait need the computers' lists. Never saved.
+     */
+    fun holdChanges(): () -> Unit = {}
     /** False when the pause could not be saved: the sync or download then goes on. */
     fun pauseSync(): Boolean
 
@@ -90,6 +102,12 @@ interface SyncEngine {
      * offline mode is off; it stops when the app leaves the screen.
      */
     fun setAppVisible(visible: Boolean)
+
+    /**
+     * Whether the built-in player is all of the app that is on screen: Syncthing then runs as if the
+     * app had left the screen. The app stays open, so a return to it does not lift a Stop.
+     */
+    fun setPlayerOnly(only: Boolean) = Unit
 
     /**
      * Checks network options as Syncthing's start would. Null when they are valid, otherwise the
@@ -154,6 +172,15 @@ interface SyncEngine {
      */
     suspend fun resetChanges(): Boolean = false
 
+    /**
+     * True after the list of files to keep could not be read, until [confirmSelection]: the copies on
+     * the phone are selected, and no partial download goes unless the user turns it off.
+     */
+    val selectionLost: StateFlow<Boolean> get() = NOT_LOST
+
+    /** The user has chosen again what to keep. False when that could not be saved. */
+    suspend fun confirmSelection(): Boolean = false
+
     suspend fun removeDevice(deviceId: String): Boolean = false
 
     suspend fun ignoreDevice(deviceId: String): Boolean
@@ -162,12 +189,18 @@ interface SyncEngine {
 
     suspend fun setIntroducer(deviceId: String, enabled: Boolean): Boolean
 
+    /** Gives a computer the user's [name] on this phone alone; an empty one returns the computer's own. */
+    suspend fun renameDevice(deviceId: String, name: String): Boolean
+
     fun retryEngineStart()
 
     /** Accepts [offer]; [password] is the folder password, for an untrusted or encrypting device. */
     suspend fun acceptFolder(offer: FolderOffer, password: String? = null): Boolean
 
-    /** Rechecks first-run eligibility before applying the normal folder acceptance sequence. */
+    /**
+     * Accepts [offer] without a question if [automaticAcceptAllowed] still holds for Syncthing's
+     * own state. Only for a computer the user is setting up, with the app on the screen.
+     */
     suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult
 
     /** Submits the write in engine scope and returns its persistence result. */
@@ -176,10 +209,19 @@ interface SyncEngine {
     /** Returns the in-flight write when the engine still owns it in this process. */
     fun activeFolderPasswordWrite(folderId: String, deviceId: String): Deferred<Boolean>? = null
 
+    /**
+     * The folder passwords, by folder and device ID, read from the running Syncthing for a backup;
+     * null when it does not run or cannot be read. Never log or keep them.
+     */
+    suspend fun folderPasswords(): Map<String, Map<String, String>>?
+
     /** Reads the local setup after any interrupted offer recovery, without submitting a password. */
     suspend fun restoreFolderPassword(folderId: String, deviceId: String, forOffer: Boolean): FolderPasswordRestore
 
     fun ignoreFolder(offer: FolderOffer)
+
+    /** Undoes [ignoreFolder]: the computer offers the folder again when it next connects, which this brings about. */
+    suspend fun stopIgnoringFolder(deviceId: String, folderId: String): Boolean = false
 }
 
 sealed interface FolderPasswordRestore {
@@ -254,6 +296,7 @@ data class PendingDevice(val id: String, val name: String)
 data class Device(
     val id: String,
     val name: String?,
+    /** It has sent its cluster configuration on its current connection, so it has accepted the phone. */
     val connected: Boolean,
     /** Folders shared with it take a folder password. */
     val untrusted: Boolean = false,
@@ -263,7 +306,16 @@ data class Device(
     val introducedBy: String? = null,
     /** When Syncthing last saw the device connected; null if never. */
     val lastSeen: java.time.Instant? = null,
+    /**
+     * It answered in this session and closed the connection because it has not accepted the phone
+     * ([ApprovalWatch]). False says nothing: a computer can also refuse without an answer.
+     */
+    val awaitingApproval: Boolean = false,
+    /** The folders it offers that the user chose to ignore, while Syncthing's configuration is known. */
+    val ignoredFolders: List<IgnoredFolder> = emptyList(),
 )
+
+data class IgnoredFolder(val id: String, val label: String)
 
 data class SharedFolder(
     val id: String,
@@ -284,6 +336,13 @@ data class SharedFolder(
      * current. Unlike [ListSource.LIVE], which says only that the phone's index was read.
      */
     val listCurrent: Boolean = false,
+    /** Something in it is selected, on the phone, or queued from the phone. */
+    val inUse: Boolean = false,
+    /** Connected computers that do not share it with the phone any more, and those that paused it. */
+    val notSharedBy: Set<String> = emptySet(),
+    val pausedOn: Set<String> = emptySet(),
+    /** Connected computers of which Syncthing has not said yet whether they do either. */
+    val sharingUnknown: Set<String> = emptySet(),
 ) {
     /** A trusted computer shares it: an encrypted-only device never confirms a change. */
     val takesChanges: Boolean get() = deviceIds.any { it !in passwordDeviceIds }
@@ -313,7 +372,6 @@ sealed interface Connection {
 }
 
 enum class SyncKind { SYNC, SINGLE_DOWNLOAD, UPDATE }
-enum class SyncNetworkBlock { OFF, WIFI_ONLY, ROAMING, NO_NETWORK }
 
 /** How Syncthing reaches the devices it is connected to, by its own `isLocal` classification. */
 enum class PeerLinks {
@@ -359,7 +417,19 @@ fun runStage(starting: Boolean, changesLeft: Int, fileCount: Int): RunStage = wh
 }
 
 /** Flow 7: why the last sync ended without finishing. */
-enum class SyncFailure { CONNECTION_LOST, OUT_OF_SPACE, OTHER }
+enum class SyncFailure {
+    CONNECTION_LOST,
+    OUT_OF_SPACE,
+    /** A connected computer did not send a file: missing there, still changing, or unreadable. */
+    NOT_SENT,
+    /** The phone's storage failed. */
+    STORAGE,
+    /** Syncthing did not give the list of a folder. */
+    LIST_UNREAD,
+    /** Android did not take the job. */
+    REFUSED,
+    OTHER,
+}
 
 data class EngineStatus(
     val thisDeviceId: String,
@@ -375,10 +445,10 @@ data class EngineStatus(
     /** Bytes of local copies, current or outdated, in all folders. */
     val onDeviceBytes: Long,
     val freeBytes: Long,
-    val syncNetworkAllowed: Boolean = true,
     val spaceRequired: Long = pendingBytes,
     val hasPendingFiles: Boolean = pendingBytes > 0,
-    val networkBlock: SyncNetworkBlock? = null,
+    /** Per class that cannot transfer on this network now, what it waits for ([Decision.waits]). */
+    val networkWaits: Map<TransferClass, NetworkWait> = emptyMap(),
     /** A deselected copy could not be deleted; it is retried at the next start. */
     val removalFailed: Boolean = false,
     /** Saved network servers wait for the running transfer to end before Syncthing restarts with them. */
@@ -388,6 +458,11 @@ data class EngineStatus(
     /** Start of the current uninterrupted connection to at least one peer of each folder. */
     val folderConnections: Map<String, TimeMark> = emptyMap(),
     val hasSelectionOrCopies: Boolean = hasPendingFiles || onDeviceBytes > 0,
+    /**
+     * The selection and the copies on the phone are read. Until then, shortly after the app opens,
+     * nothing here counts them, and no screen may say that there are none: a folder counts as in use.
+     */
+    val libraryRead: Boolean = true,
     /** Every folder the user ever removed: a new offer of one needs an explicit accept. */
     val removedFolders: Set<String> = emptySet(),
     /** Folders being removed now, until Syncthing's configuration no longer has them. */
@@ -401,8 +476,25 @@ data class EngineStatus(
     val offersRead: Boolean = listSource == ListSource.LIVE,
     /** Changes from the phone waiting to be sent: a Sync sends them even with nothing to download. */
     val queuedChanges: Int = 0,
+    /** Of [queuedChanges], those whose last attempt failed. */
+    val failedChanges: Int = 0,
+    /** Bytes of the selected files whose class waits for its network ([networkWaits]). */
+    val waitingBytes: Long = 0,
+    /** Of [queuedChanges], those whose class waits for its network: all of them, or large new files. */
+    val waitingChanges: Int = 0,
+    /** Bytes of the new files among [waitingChanges]. */
+    val waitingSendBytes: Long = 0,
+    /** The level the default network needs, null without one: what a one-time permission covers. */
+    val network: NetworkLevel? = null,
+    /** The default network is Wi-Fi: a metered one is another phone's hotspot or limited, not mobile data. */
+    val onWifi: Boolean = false,
+    /** The session is young: computers that are not connected yet can still be connecting. */
+    val settling: Boolean = false,
 ) {
     val canDownload: Boolean get() = connection is Connection.Online
+
+    /** What changes wait for, or null when a Sync may run on this network. */
+    val changesWait: NetworkWait? get() = networkWaits[TransferClass.CHANGES]
 }
 
 
@@ -424,6 +516,7 @@ internal fun listingForBrowse(receipt: Boolean, tree: List<RemoteEntry>?): Listi
 
 private val NO_PHONE_CHANGES: StateFlow<List<PhoneChange>> = kotlinx.coroutines.flow.MutableStateFlow(emptyList())
 private val NO_COPIES: StateFlow<Map<String, CopyProgress>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
+private val NOT_LOST: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(false)
 private val READABLE: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(true)
 
 /**
@@ -431,7 +524,9 @@ private val READABLE: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateF
  * [discard] is called once the copy has ended or will not run, so a stream opened in advance is
  * closed.
  */
-class NewFile(val path: String, val size: Long?, val discard: () -> Unit = {}, val open: () -> java.io.InputStream)
+class NewFile(path: String, val size: Long?, val discard: () -> Unit = {}, val open: () -> java.io.InputStream) {
+    val path = PhoneChanges.composed(path)
+}
 
 sealed interface AddFilesResult {
     /** The change ID of each file, in order. */

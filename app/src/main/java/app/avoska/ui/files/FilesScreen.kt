@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -24,7 +25,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -74,6 +76,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.semantics.Role
+import app.avoska.ui.common.folderAgeText
 import app.avoska.R
 import app.avoska.engine.Entry
 import app.avoska.engine.EntryState
@@ -81,9 +85,12 @@ import app.avoska.engine.FileKind
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.RunStage
 import app.avoska.engine.SyncFailure
-import app.avoska.engine.SyncNetworkBlock
+import app.avoska.engine.NetworkWait
+import app.avoska.engine.TransferClass
 import app.avoska.engine.TransferPause
 import app.avoska.open.FileOpener
+import app.avoska.player.LocalPlaybackBarPlace
+import app.avoska.player.playbackBarEdges
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AccentOutlinedButton
 import app.avoska.ui.common.TextAndActions
@@ -91,6 +98,7 @@ import app.avoska.ui.common.ThinProgress
 import app.avoska.ui.common.formatProgress
 import app.avoska.ui.common.formatSelection
 import app.avoska.ui.common.formatSize
+import app.avoska.ui.common.isLargeText
 import app.avoska.ui.common.percent
 import app.avoska.ui.common.timeLeftText
 import app.avoska.ui.theme.LocalStatusColors
@@ -106,14 +114,22 @@ fun FilesScreen(
     onOpenFolder: (folderId: String, path: String) -> Unit,
     onOpenSettings: () -> Unit,
     onSyncNetwork: () -> Unit = {},
+    /** Opens "Download large files on". */
+    onLargeNetwork: () -> Unit = onSyncNetwork,
     notificationDenials: Flow<Unit> = emptyFlow(),
     /** Opens the Folder password screen for a folder and device; true to accept the device's offer. */
     onFolderPassword: (folderId: String, deviceId: String, forOffer: Boolean) -> Unit = { _, _, _ -> },
     onAccepted: (FolderOffer) -> Unit = {},
     active: Boolean = true,
     onOpenNetworkServers: () -> Unit = {},
+    /** Computers that ask to connect, for the strip that opens the Pending changes screen. */
+    connectRequests: Int = 0,
     /** Opens the Pending changes screen from the strip of changes. */
     onOpenChanges: () -> Unit = {},
+    /** Opens Your computers from the Finish setup banner and the status sheet. */
+    onFinishSetup: () -> Unit = {},
+    /** Opens View log from the status sheet. */
+    onViewLog: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val query by viewModel.search.query.collectAsStateWithLifecycle()
@@ -132,7 +148,7 @@ fun FilesScreen(
             FilesMessage.DownloadUnavailable -> stringResource(R.string.message_download_unavailable)
             FilesMessage.SyncNotStarted -> stringResource(R.string.message_sync_not_started)
             FilesMessage.SyncNotChanged -> stringResource(R.string.message_sync_not_changed)
-            is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.block_not_enough_space, formatSize(it.bytes))
+            is FilesMessage.DownloadNeedsSpace -> stringResource(R.string.space_needed, formatSize(it.bytes))
             FilesMessage.SelectionNotSaved -> stringResource(R.string.message_selection_not_saved)
             FilesMessage.ChangeNotCancelled -> stringResource(R.string.message_change_not_cancelled)
             is FilesMessage.ChangeRefused -> stringResource(app.avoska.ui.share.refusalText(it.refusal))
@@ -169,7 +185,9 @@ fun FilesScreen(
         // Nothing suspends from here on, so the consumed state cannot cancel the open. Started from
         // the current activity, so Back in the other app returns here.
         viewModel.openConsumed()
-        viewModel.opened(request, FileOpener.open(activity ?: context, request.target, request.chooseApp))
+        val from = activity ?: context
+        val result = if (request.share) FileOpener.share(from, request.target) else FileOpener.open(from, request.target, request.chooseApp)
+        viewModel.opened(request, result)
     }
     val allowInstallsSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         viewModel.allowInstallsReturned(context.packageManager.canRequestPackageInstalls())
@@ -194,18 +212,20 @@ fun FilesScreen(
                     SearchTopBar(typed, viewModel.search::type, closeSearch, sortMenu)
                 } else {
                     FilesTopBar(
-                        state.title, state.connectionDetails, onBack, onOpenSettings,
-                        viewModel::retryEngineStart, onOpenNetworkServers, state.age,
+                        state.title, state.details, onBack, onOpenSettings, onOpenStatus = viewModel::showStatus, state.age,
                     ) {
                         SearchAction(viewModel.search::open)
                         SortMenu(sortMenu)
                     }
                 }
                 if (!viewModel.searchOnly) {
+                    FinishSetupBanner(state.notReady, onFinishSetup)
                     FolderBanners(
-                        viewModel.folderId, state.connection, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
+                        viewModel.folderId, state.offline, state.offers, state.passwordProblem, viewModel::turnOffOfflineMode,
                         viewModel::acceptOffer, viewModel::ignoreOffer, onFolderPassword,
                     )
+                    val selectionLost by viewModel.selectionLost.collectAsStateWithLifecycle()
+                    if (selectionLost) SelectionLostBanner(viewModel::confirmSelection)
                     if (!state.changesReadable) ChangesUnreadableBanner(viewModel::requestResetChanges)
                     state.introducerOffer?.let { offer ->
                         IntroducerBanner(offer) { accept -> viewModel.answerIntroducerOffer(offer.deviceId, accept) }
@@ -214,7 +234,7 @@ fun FilesScreen(
                 Tabs(state, viewModel::selectTab)
                 if (!viewModel.searchOnly) {
                     val changes by viewModel.changesSummary.collectAsStateWithLifecycle()
-                    PendingChangesStrip(changes, onOpenChanges)
+                    PendingChangesStrip(changes, connectRequests, onOpenChanges)
                 }
             }
         },
@@ -223,11 +243,13 @@ fun FilesScreen(
                 bar = (state.bar as? SyncBar.Idle)?.let { idle ->
                     idle.copy(showSelectionHint = (state.list as? FilesList.Rows)?.selectHint ?: idle.showSelectionHint)
                 } ?: state.bar,
-                onSync = viewModel::sync,
+                onSync = viewModel::barAction,
                 onPause = viewModel::pause,
                 onResume = viewModel::resume,
                 onSyncNetwork = onSyncNetwork,
                 onStop = viewModel::stop,
+                reason = state.details.reason,
+                onOpenStatus = viewModel::showStatus,
             )
         },
         snackbarHost = {
@@ -297,6 +319,29 @@ fun FilesScreen(
         }
     }
 
+    if (state.statusSheet) {
+        SyncStatusSheet(
+            state.details,
+            StatusActions(
+                onTurnOffOffline = viewModel::turnOffOfflineMode,
+                onRetryStart = viewModel::retryEngineStart,
+                onNetworkServers = onOpenNetworkServers,
+                onChangesNetwork = onSyncNetwork,
+                onComputers = onFinishSetup,
+                onLookAgain = viewModel::refresh,
+                onFolderPassword = { folder, device -> onFolderPassword(folder, device, false) },
+                onResume = viewModel::resumeHeld,
+                onSync = viewModel::barAction,
+                onFreeSpace = viewModel::showLargestOnDevice,
+                onChanges = onOpenChanges,
+                onViewLog = onViewLog,
+                onSettings = onOpenSettings,
+            ),
+            state.folderLabels,
+            ageText = folderAgeText(state.age).takeIf { isLargeText() },
+            onDismiss = viewModel::dismissStatus,
+        )
+    }
     state.menu?.let { row ->
         FileMenuSheet(
             row = row,
@@ -308,6 +353,17 @@ fun FilesScreen(
     state.confirmDownload?.let {
         MeteredDownloadDialog(it, { viewModel.confirmDownload(it) }, viewModel::dismissDownload)
     }
+    state.once?.let { confirm ->
+        OnceDialog(
+            confirm,
+            onChangeSetting = {
+                viewModel.dismissOnce()
+                if (TransferClass.CHANGES in confirm.classes) onSyncNetwork() else onLargeNetwork()
+            },
+            onDismiss = viewModel::dismissOnce,
+            onConfirm = viewModel::confirmOnce,
+        )
+    }
     state.confirmRemove?.let { RemoveDialog(it, onConfirm = viewModel::confirmRemove, onDismiss = viewModel::dismissRemove) }
     state.confirmRemoveGroup?.let { group ->
         RemoveGroupDialog(
@@ -317,7 +373,7 @@ fun FilesScreen(
             onDismiss = viewModel::dismissRemoveGroup,
         )
     }
-    state.details?.let { DetailsDialog(it, onDismiss = viewModel::dismissDetails) }
+    state.fileDetails?.let { DetailsDialog(it, onDismiss = viewModel::dismissDetails) }
     state.confirmDelete?.let { DeleteDialog(it, onConfirm = viewModel::confirmDelete, onDismiss = viewModel::dismissDelete) }
     state.change?.let { dialog ->
         if (dialog.move) {
@@ -384,7 +440,7 @@ private fun Tabs(state: FilesUiState, onSelect: (FilesTab) -> Unit) {
     ) {
         val labels = listOf(
             stringResource(R.string.tab_all_files),
-            state.onDeviceBytes?.let { stringResource(R.string.tab_on_device, formatSize(it)) }
+            state.onDeviceBytes?.takeUnless { isLargeText() }?.let { stringResource(R.string.tab_on_device, formatSize(it)) }
                 ?: stringResource(R.string.tab_on_device_plain),
         )
         FilesTab.entries.forEachIndexed { i, tab ->
@@ -628,46 +684,66 @@ internal fun SyncBottomBar(
     onResume: () -> Unit,
     onStop: () -> Unit,
     onSyncNetwork: () -> Unit,
+    /** What holds the sync back: the detail line says it, and a tap on it opens the status sheet. */
+    reason: SyncReason? = null,
+    onOpenStatus: () -> Unit = {},
 ) {
+    // Only when there is work, or as the first hint while nothing is chosen.
+    if (bar is SyncBar.Idle && bar.action == null && !bar.showSelectionHint) return
+    val place = LocalPlaybackBarPlace.current
+    DisposableEffect(place?.transferBars) {
+        place?.run { transferBars.intValue++ }
+        onDispose { place?.run { transferBars.intValue-- } }
+    }
+    val video = place?.beside
+    val low = video != null || isLargeText()
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
-        Column(
-            Modifier
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
+        Row(
+            Modifier.windowInsetsPadding(if (video == null) WindowInsets.navigationBars else playbackBarEdges),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            when (bar) {
-                is SyncBar.Idle -> IdleBar(bar, onSync, onSyncNetwork)
-                is SyncBar.Running -> RunningBar(bar, onPause, onResume, onStop, onSyncNetwork)
+            Column(
+                Modifier.weight(3f)
+                    .padding(start = 20.dp, end = 16.dp, top = if (low) 8.dp else 16.dp, bottom = if (low) 8.dp else 24.dp),
+            ) {
+                when (bar) {
+                    is SyncBar.Idle -> IdleBar(bar, onSync, reason, onOpenStatus)
+                    is SyncBar.Running -> RunningBar(bar, onPause, onResume, onStop, onSyncNetwork, reason, onOpenStatus)
+                }
             }
+            video?.invoke(Modifier.weight(2f))
         }
     }
 }
 
+/**
+ * The bar while nothing runs, shown only when there is work: what waits, why, and a small tonal
+ * button (36 dp, 48 dp to touch). Download now and Send now ask first where the work waits for its
+ * network; the answer runs once on this network.
+ */
 @Composable
-private fun IdleBar(bar: SyncBar.Idle, onSync: () -> Unit, onSyncNetwork: () -> Unit) {
-    val networkBlocked = bar.block.isNetworkBlock()
-    val title = when {
-        bar.pendingBytes > 0 -> stringResource(R.string.to_download, formatSize(bar.pendingBytes))
-        bar.showSelectionHint -> stringResource(R.string.select_before_sync)
-        else -> stringResource(R.string.nothing_to_download)
-    }
+private fun IdleBar(bar: SyncBar.Idle, onAction: () -> Unit, reason: SyncReason?, onOpenStatus: () -> Unit) {
+    val action = bar.action ?: return SyncBarRow(stringResource(R.string.select_before_sync), null) {}
+    val title = workText(bar.pendingBytes, bar.changes)
     val detail = when {
-        bar.block == SyncBlock.NOT_ENOUGH_SPACE ->
-            stringResource(R.string.block_not_enough_space, formatSize(bar.spaceRequired - bar.freeBytes))
-        bar.failure == SyncFailure.CONNECTION_LOST -> stringResource(R.string.failure_connection_lost)
-        bar.failure == SyncFailure.OUT_OF_SPACE -> stringResource(R.string.failure_out_of_space)
-        bar.failure == SyncFailure.OTHER -> stringResource(R.string.failure_other)
-        bar.block == null || bar.block == SyncBlock.NOTHING_TO_DOWNLOAD ->
-            stringResource(R.string.free_on_device, formatSize(bar.freeBytes))
-        else -> blockText(bar.block, bar.networkBlock)
+        reason != null -> barDetail(reason)
+        bar.largeWait != null -> largeWaitText(bar.largeWait)
+        else -> stringResource(R.string.free_on_device, formatSize(bar.freeBytes))
     }
-    SyncBarRow(title, detail) {
-        Button(
-            onClick = if (networkBlocked) onSyncNetwork else onSync,
-            enabled = bar.block == null || networkBlocked,
-            modifier = Modifier.heightIn(min = 48.dp),
-            contentPadding = PaddingValues(horizontal = 24.dp),
-        ) { Text(stringResource(if (networkBlocked) R.string.change else R.string.sync), fontSize = 15.sp) }
+    SyncBarRow(title, detail, onDetail = onOpenStatus.takeIf { reason != null }) {
+        FilledTonalButton(
+            onClick = onAction,
+            enabled = bar.block == null,
+            modifier = Modifier.height(36.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+        ) {
+            val label = when (action) {
+                BarAction.DOWNLOAD_NOW -> R.string.action_download_now
+                BarAction.SEND_NOW -> R.string.send_now
+                BarAction.TRY_AGAIN -> R.string.try_again
+            }
+            Text(stringResource(label), fontSize = 14.sp)
+        }
     }
 }
 
@@ -678,6 +754,8 @@ private fun RunningBar(
     onResume: () -> Unit,
     onStop: () -> Unit,
     onSyncNetwork: () -> Unit,
+    reason: SyncReason?,
+    onOpenStatus: () -> Unit,
 ) {
     val autoNetworkPause = bar.pauseReason == TransferPause.NETWORK
     val networkBlocked = bar.resumeBlock.isNetworkBlock()
@@ -689,10 +767,12 @@ private fun RunningBar(
         stage == RunStage.PREPARING -> stringResource(R.string.sync_starting)
         else -> stringResource(R.string.syncing_percent, percent(bar.doneBytes, bar.totalBytes))
     }
+    // A sync that waits for the network or a computer says for which, as the status line does.
+    val held = reason.takeIf { !bar.starting && (bar.resumeBlock != null || (bar.waitingForDevice && !bar.paused)) }
     val detail = when {
+        held != null -> barDetail(held)
         bar.starting -> stringResource(R.string.to_download, formatSize(bar.totalBytes))
-        bar.resumeBlock != null -> blockText(bar.resumeBlock, bar.networkBlock)
-        autoNetworkPause -> stringResource(R.string.update_waiting_network)
+        bar.resumeBlock != null || autoNetworkPause -> stringResource(R.string.update_waiting_network)
         bar.waitingForDevice && !bar.paused -> stringResource(R.string.sync_waiting_for_device)
         stage == RunStage.SENDING_CHANGES -> pluralStringResource(R.plurals.changes_left, bar.changesLeft, bar.changesLeft)
         stage == RunStage.PREPARING -> bar.totalBytes.takeIf { it > 0 }?.let { stringResource(R.string.to_download, formatSize(it)) }
@@ -703,7 +783,7 @@ private fun RunningBar(
             bar.fileCount,
         )
     }
-    SyncBarRow(title, detail, bar.secondsLeft.takeIf { stage == RunStage.DOWNLOADING }) {
+    SyncBarRow(title, detail, bar.secondsLeft.takeIf { stage == RunStage.DOWNLOADING }, onOpenStatus.takeIf { held != null }) {
         if (!bar.starting && (networkBlocked || !autoNetworkPause)) {
             AccentOutlinedButton(
                 onClick = when {
@@ -735,13 +815,40 @@ private fun RunningBar(
     )
 }
 
+/** What waits: "6.8 GB to download", "1 change to send", or both. */
 @Composable
-private fun SyncBarRow(title: String, detail: String?, secondsLeft: Long? = null, actions: @Composable () -> Unit) {
+internal fun workText(bytes: Long, changes: Int): String {
+    val sends = pluralStringResource(R.plurals.changes_to_send, changes, changes)
+    return when {
+        bytes > 0 && changes > 0 -> stringResource(R.string.to_download_and_send, formatSize(bytes), sends)
+        bytes > 0 || changes == 0 -> stringResource(R.string.to_download, formatSize(bytes))
+        else -> sends
+    }
+}
+
+@Composable
+private fun SyncBarRow(
+    title: String,
+    detail: String?,
+    secondsLeft: Long? = null,
+    /** Opens the status sheet from the text, which then has a chevron. */
+    onDetail: (() -> Unit)? = null,
+    actions: @Composable () -> Unit,
+) {
     TextAndActions(
         text = {
-            Text(title, fontSize = 16.sp)
             val color = MaterialTheme.colorScheme.onSurfaceVariant
-            detail?.let { Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = color) }
+            Column(
+                if (onDetail == null) Modifier else Modifier.heightIn(min = 48.dp)
+                    .clickable(onClickLabel = stringResource(R.string.status_open), role = Role.Button, onClick = onDetail),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(title, fontSize = 16.sp)
+                if (detail != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(detail, Modifier.weight(1f, fill = false), fontSize = 13.sp, lineHeight = 18.sp, color = color)
+                    if (onDetail != null) AppIcon(R.drawable.ic_next, Modifier.size(if (isLargeText()) 24.dp else 16.dp))
+                }
+            }
             secondsLeft?.let {
                 Text(timeLeftText(LocalResources.current, it), fontSize = 13.sp, lineHeight = 18.sp, color = color)
             }
@@ -750,7 +857,7 @@ private fun SyncBarRow(title: String, detail: String?, secondsLeft: Long? = null
     )
 }
 
-private fun SyncBlock?.isNetworkBlock() = this == SyncBlock.NETWORK_OFF || this == SyncBlock.NETWORK_NOT_ALLOWED
+private fun SyncBlock?.isNetworkBlock() = this == SyncBlock.NETWORK_NOT_ALLOWED
 
 @Composable
 internal fun sizeText(entry: Entry): String = when (val label = sizeLabel(entry)) {
@@ -766,26 +873,6 @@ private fun progressSizes(doneBytes: Long, totalBytes: Long): String {
     val (done, total) = formatProgress(doneBytes, totalBytes)
     return stringResource(R.string.progress_sizes, done, total)
 }
-
-@Composable
-private fun blockText(block: SyncBlock, network: SyncNetworkBlock?): String = when (block) {
-    SyncBlock.OFFLINE_MODE -> stringResource(R.string.block_offline_mode)
-    SyncBlock.NO_DEVICE -> stringResource(R.string.block_no_device)
-    SyncBlock.ENGINE_FAILED -> stringResource(R.string.status_engine_failed)
-    SyncBlock.NETWORK_OFF -> stringResource(R.string.block_network_off)
-    SyncBlock.NETWORK_NOT_ALLOWED -> stringResource(
-        when (network) {
-            SyncNetworkBlock.OFF -> R.string.block_network_off
-            SyncNetworkBlock.WIFI_ONLY -> R.string.block_network_wifi_only
-            SyncNetworkBlock.ROAMING -> R.string.block_network_roaming
-            SyncNetworkBlock.NO_NETWORK, null -> R.string.block_no_network
-        },
-    )
-    SyncBlock.CONNECTING -> stringResource(R.string.status_connecting)
-    SyncBlock.NOTHING_TO_DOWNLOAD -> stringResource(R.string.nothing_to_download)
-    SyncBlock.NOT_ENOUGH_SPACE -> stringResource(R.string.block_not_enough_space_short)
-}
-
 
 @Composable
 internal fun NotificationDenialSnackbar(denials: Flow<Unit>, snackbar: SnackbarHostState, active: Boolean) {

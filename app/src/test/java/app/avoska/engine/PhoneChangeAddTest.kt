@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import app.avoska.transfer.NetworkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,6 +53,23 @@ class PhoneChangeAddTest {
     }
 
     @Test
+    fun aLargeSharedFileCountsAsWaitingWhereLargeFilesWaitForWiFi() {
+        val changes = changes()
+        val mobile = NetworkState(metered = true, roaming = false, key = "mobile")
+        val levels = SyncLevels(NetworkLevel.WIFI_MOBILE, NetworkLevel.WIFI, SyncLevels.LARGE_SIZES.first())
+        val engine = engine(changes, decision = decide(levels, mobile, local = false))
+        val video = ByteArray(2_000_000)
+        runBlocking {
+            engine.addFiles(FOLDER, listOf(
+                NewFile("Clips/a.mp4", video.size.toLong()) { video.inputStream() },
+                NewFile("Clips/b.txt", null) { "text".byteInputStream() },
+            ))
+        }
+        awaitTrue { engine.status.value.queuedChanges == 2 }
+        assertEquals(1 to video.size.toLong(), engine.status.value.let { it.waitingChanges to it.waitingSendBytes })
+    }
+
+    @Test
     fun aTakenOrInvalidNameRefusesTheWholeShare() {
         val changes = changes()
         val catalogue = Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library"))
@@ -70,6 +88,10 @@ class PhoneChangeAddTest {
         // A queued file takes its name too.
         assertTrue(add("new.mkv") is AddFilesResult.Queued)
         assertEquals(ChangeRefusal.NAME_TAKEN, engine.newFileRefusal(FOLDER, "NEW.mkv"))
+        // Syncthing composes names, so a decomposed one is the same name and is queued composed.
+        assertTrue(add("Cafe\u0301.txt") is AddFilesResult.Queued)
+        assertEquals("Caf\u00e9.txt", changes.changes.value.last().to)
+        assertEquals(ChangeRefusal.NAME_TAKEN, engine.newFileRefusal(FOLDER, "cafe\u0301.txt"))
     }
 
     @Test
@@ -122,12 +144,13 @@ class PhoneChangeAddTest {
     private fun engine(
         changes: PhoneChanges,
         catalogue: Catalogue = Catalogue(File(tmp.root, "catalogue.json"), File(tmp.root, "library")),
+        decision: Decision = Decision.ANYWHERE,
     ): RestSyncEngine {
         val cache = StatusCache(File(tmp.root, "status.json"))
         cache.save(CachedStatus(PEER, emptyList(), listOf(SharedFolder(FOLDER, "Photos", 1, listOf(PEER)))))
         return RestSyncEngine(
             scope, NoProcess, File(tmp.root, "home"), File(tmp.root, "folders"), SelectionStore(File(tmp.root, "selection.json")),
-            cache, catalogue, MutableStateFlow(null),
+            cache, catalogue, MutableStateFlow(decision),
             transferHost = object : TransferHost {
                 override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                 override fun enqueueUpdate() = Unit
@@ -147,7 +170,7 @@ class PhoneChangeAddTest {
         override fun stop() = Unit
         override fun isRunning() = false
         override fun failure() = ""
-        override fun globalTree(folderId: String): List<RemoteEntry> = emptyList()
+        override fun readIndex(folderId: String, known: String?) = remoteIndex(emptyList(), known)
         override fun globalFiles(folderId: String, names: List<String>): List<IndexedFile> = emptyList()
         override fun startDownload(folderId: String, names: List<String>, target: File): String = throw IOException("not here")
         override fun downloadProgress(id: String): TransferProgress = throw IOException("not here")

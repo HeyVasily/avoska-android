@@ -9,20 +9,21 @@ import org.junit.Test
 class DeviceQrCodeTest {
     @Test
     fun readsTheQrCodeShownOnMyDeviceId() {
-        assertEquals(DemoData.THIS_DEVICE_ID, roundTrip(DemoData.THIS_DEVICE_ID))
+        assertEquals(ScannedCode.Id(DemoData.THIS_DEVICE_ID), roundTrip(DemoData.THIS_DEVICE_ID))
     }
 
     @Test
-    fun skipsQrCodesWithoutADeviceId() {
-        assertNull(roundTrip("https://syncthing.net/"))
+    fun tellsAnotherQrCodeFromAFrameWithoutOne() {
+        assertEquals(ScannedCode.Other, roundTrip("https://syncthing.net/"))
+        assertNull(decodeDeviceQrCode(ByteBuffer.wrap(ByteArray(100 * 100)), 100, 100, 100))
     }
 
     @Test
     fun readsCameraLuminanceWithPaddedRows() {
-        assertEquals(DemoData.THIS_DEVICE_ID, roundTrip(DemoData.THIS_DEVICE_ID, rowPadding = 7))
+        assertEquals(ScannedCode.Id(DemoData.THIS_DEVICE_ID), roundTrip(DemoData.THIS_DEVICE_ID, rowPadding = 7))
     }
 
-    private fun roundTrip(text: String, rowPadding: Int = 0): String? {
+    private fun roundTrip(text: String, rowPadding: Int = 0): ScannedCode? {
         val qr = encodeDeviceQrCode(text)
         val quietZone = 4
         val scale = 5

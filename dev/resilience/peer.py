@@ -166,12 +166,8 @@ class Peer:
     </options>
 </configuration>
 """)
-        return self.launch_configured(append=False)
-
-    def launch_configured(self, *, append=True):
-        """Start the helper with its saved identity, addresses and shares."""
         env = dict(os.environ, ENGINE_HELPER_HOME=self.home)
-        self.log = open(self.log_path, "ab" if append else "wb")
+        self.log = open(self.log_path, "wb")
         self.process = waits.start([self.binary, "-test.run=^$"], self.log, env=env)
         return self.log_path
 
@@ -293,7 +289,7 @@ class Peer:
 
     def drop_connections(self, device_id, wait):
         """Closes the peer's connections to the device; False when the peer did not take the request.
-        A reboot leaves them half open: the emulator's network does not reset them, and Syncthing
+        A reboot or a lost network leaves them half open: the emulator does not reset them, and Syncthing
         refuses every new connection from the device as already connected until its 300 s receive
         timeout ends them. Pausing the device closes them; it is resumed in any case."""
         quoted = urllib.parse.quote(device_id)
@@ -308,7 +304,7 @@ class Peer:
                 c = answer.get("connections", {}).get(device_id, {})
                 return not c.get("connected"), f"connected={c.get('connected')}"
 
-            wait(30, "the peer has closed its connections to the rebooted phone", closed, "HARNESS")
+            wait(30, "the peer has closed its connections to the phone", closed, "HARNESS")
         finally:
             resumed = self.rest("POST", f"/rest/system/resume?device={quoted}") is not None
         return resumed

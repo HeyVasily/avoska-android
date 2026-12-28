@@ -104,7 +104,7 @@ class RemoveLocalTest {
         val cache = StatusCache(File(tmp.root, "status.json"))
         cache.save(CachedStatus(PEER, emptyList(), listOf(SharedFolder(FOLDER, "Photos", 1, listOf(PEER)))))
         return RestSyncEngine(
-            scope, NoProcess, File(tmp.root, "home"), File(tmp.root, "folders"), selection, cache, catalogue, MutableStateFlow(null),
+            scope, NoProcess, File(tmp.root, "home"), File(tmp.root, "folders"), selection, cache, catalogue, MutableStateFlow(Decision.ANYWHERE),
             transferHost = object : TransferHost {
                 override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                 override fun enqueueUpdate() = Unit
@@ -131,7 +131,7 @@ class RemoveLocalTest {
         override fun stop() = Unit
         override fun isRunning() = false
         override fun failure() = ""
-        override fun globalTree(folderId: String): List<RemoteEntry> = emptyList()
+        override fun readIndex(folderId: String, known: String?) = remoteIndex(emptyList(), known)
         override fun globalFiles(folderId: String, names: List<String>): List<IndexedFile> = emptyList()
         override fun startDownload(folderId: String, names: List<String>, target: File): String = throw IOException("not here")
         override fun downloadProgress(id: String): TransferProgress = throw IOException("not here")

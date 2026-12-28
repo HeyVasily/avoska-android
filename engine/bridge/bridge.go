@@ -1,7 +1,8 @@
 //go:build noassets
 
 // Package bridge embeds unmodified Syncthing and downloads files through
-// its internal API. The gomobile boundary uses strings, bools and errors.
+// its internal API. The gomobile boundary uses strings, bools, errors
+// and the pages of IndexList.
 //
 // Exported functions recover panics on their own goroutine and return them as
 // errors. A panic inside one of Syncthing's goroutines still ends the process.
@@ -28,10 +29,22 @@ import (
 	"github.com/syncthing/syncthing/lib/protocol"
 	"github.com/syncthing/syncthing/lib/svcutil"
 	"github.com/syncthing/syncthing/lib/syncthing"
+	"golang.org/x/sys/unix"
 )
 
 // deleteRetention is what cmd/syncthing passes by default (15 months).
 const deleteRetention = 10920 * time.Hour
+
+// maintenanceInterval is how often Syncthing removes what changed and deleted
+// files leave in its database, which otherwise only grows. It blocks the index
+// for up to half a minute with 200,000 files, so not every 8 hours as
+// cmd/syncthing does; overdue, it starts a minute into a session.
+const maintenanceInterval = 7 * 24 * time.Hour
+
+// maintenanceSpace is the free space a session needs at its start for the
+// maintenance, which writes up to 152 MiB beside a database of 200,000 files.
+// With less it would take the rest of a full phone from the downloads.
+const maintenanceSpace = 512 << 20
 
 // closeTimeout replaces protocol.CloseTimeout (10 s): a stop right after a
 // new connection otherwise waits that long (engine-host-findings.md, e).
@@ -39,6 +52,9 @@ const closeTimeout = time.Second
 
 // guiUser is the GUI user force sets; see force.
 const guiUser = "avoska"
+
+// folderPoll is how often a start looks whether Syncthing has its folders.
+const folderPoll = 2 * time.Millisecond
 
 const apiListenAddr = "127.0.0.1:0"
 
@@ -52,14 +68,19 @@ var (
 )
 
 type running struct {
-	app            *syncthing.App
-	cfg            config.Wrapper
-	homeDir        string
-	job            *downloadJob
-	change         *changeJob
-	downloads      downloadSession
-	cancel         context.CancelFunc
-	wg             sync.WaitGroup
+	app       *syncthing.App
+	gate      *gatedConfig
+	cfg       config.Wrapper
+	homeDir   string
+	job       *downloadJob
+	change    *changeJob
+	downloads downloadSession
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	// Reads of the index that run without mu; stopReads ends them.
+	reads          sync.WaitGroup
+	reading        context.Context
+	stopReads      context.CancelFunc
 	apiAddr        atomic.Pointer[net.TCPAddr]
 	previousLogger *slog.Logger
 	apiKey         string
@@ -77,7 +98,8 @@ func init() {
 var ErrRunning = errors.New("syncthing is already running")
 
 // Start runs Syncthing with its config, keys and database in home and returns
-// once the REST API listens. networkJSON configures listeners and servers.
+// once the REST API listens and every folder that is not paused takes calls.
+// networkJSON configures listeners and servers.
 func Start(home, networkJSON, deviceName string) (err error) {
 	defer recoverTo(&err)
 	mu.Lock()
@@ -85,6 +107,8 @@ func Start(home, networkJSON, deviceName string) (err error) {
 	if instance != nil {
 		return ErrRunning
 	}
+	// The probe holds Syncthing's local discovery port.
+	stopProbe()
 	network, err := parseNetwork(networkJSON)
 	if err != nil {
 		return err
@@ -187,6 +211,7 @@ func watch(r *running) {
 		lastErr = fmt.Sprintf("Syncthing exited (%v)", status)
 	}
 	r.stopDownloads()
+	r.endReads()
 	r.shutdown()
 }
 
@@ -211,6 +236,9 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 			return nil, err
 		}
 	}
+	if err := removeIdentityLeftovers(home); err != nil {
+		return nil, fmt.Errorf("certificate: %w", err)
+	}
 	cert, err := syncthing.LoadOrGenerateCertificate(locations.Get(locations.CertFile), locations.Get(locations.KeyFile))
 	if err != nil {
 		return nil, fmt.Errorf("certificate: %w", err)
@@ -224,6 +252,7 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		apiKey:    randomKey(),
 		myID:      myID.String(),
 	}
+	r.reading, r.stopReads = context.WithCancel(ctx)
 	evLogger := events.NewLogger()
 	r.serve(ctx, evLogger)
 	cfg, err := syncthing.LoadConfigAtStartup(locations.Get(locations.ConfigFile), cert, evLogger, false, true)
@@ -259,7 +288,13 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 		r.shutdown()
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	app, err := syncthing.New(cfg, sdb, evLogger, cert, syncthing.Options{NoUpgrade: true})
+	r.gate = &gatedConfig{Wrapper: cfg}
+	options := syncthing.Options{NoUpgrade: true}
+	var disk unix.Statfs_t
+	if err := unix.Statfs(homeDir, &disk); err == nil && int64(disk.Bavail)*int64(disk.Bsize) >= maintenanceSpace {
+		options.DBMaintenanceInterval = maintenanceInterval
+	}
+	app, err := syncthing.New(r.gate, sdb, evLogger, cert, options)
 	if err != nil {
 		sdb.Close()
 		r.shutdown()
@@ -269,7 +304,36 @@ func start(home string, network networkOptions, deviceName string) (*running, er
 	if err := r.startAPI(); err != nil {
 		return nil, err
 	}
+	if err := r.waitForFolders(); err != nil {
+		r.stop()
+		return nil, err
+	}
 	return r, nil
+}
+
+// waitForFolders waits until Syncthing has added every folder that is not
+// paused, or has ended. It adds them on a goroutine of its own, which may not
+// have run yet when the API listens, and has no signal for it. Until then a
+// change or a download fails, since Syncthing does not know the folder.
+func (r *running) waitForFolders() error {
+	ended := make(chan struct{})
+	go func() {
+		r.app.Wait()
+		close(ended)
+	}()
+	for _, f := range r.cfg.FolderList() {
+		for !f.Paused {
+			if _, _, err := r.app.Internals.Ignores(f.ID); err == nil {
+				break // the only error is an unknown folder
+			}
+			select {
+			case <-ended:
+				return errors.Join(errors.New("Syncthing ended before it had its folders"), r.app.Error())
+			case <-time.After(folderPoll):
+			}
+		}
+	}
+	return nil
 }
 
 // force writes the settings every start needs and saves them to config.xml.
@@ -308,6 +372,10 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 		o.CREnabled = false
 		o.AutoUpgradeIntervalH = 0
 		o.StartBrowser = false
+		// The default, 1 % of the storage, is over 1 GB on many phones. Below
+		// it Syncthing scans nothing, so a full phone could not even delete.
+		// A change needs a little more, see changeReserve.
+		o.MinHomeDiskFree = config.Size{Value: 1, Unit: "MB"}
 		network.apply(o)
 		restrictDevices(c, myID, allowed)
 		// The phone's folders hold files only during a change from the
@@ -319,6 +387,9 @@ func force(cfg config.Wrapper, apiKey string, network networkOptions, myID proto
 			f.RescanIntervalS = 0
 			f.IgnorePerms = true
 			f.MaxConflicts = 0
+			// During a delete the phone's own file is in the folder, and a pull
+			// must not destroy it, see restoreMoved. Nothing else is ever there.
+			f.Versioning = config.VersioningConfiguration{Type: "trashcan"}
 		}
 	})
 	if err != nil {
@@ -352,10 +423,43 @@ func (r *running) shutdown() {
 	r.wg.Wait()
 }
 
+// endReads waits for the reads of the index to end. A new one cannot begin:
+// the caller holds mu, or the instance is not published yet.
+func (r *running) endReads() {
+	r.stopReads()
+	r.reads.Wait()
+}
+
+// gatedConfig is Syncthing's configuration with a gate for new connections.
+//
+// Syncthing stops its parts in no fixed order. When its model closes the
+// connections first, the part that dials connects to the computers again at
+// once, and nobody closes those connections: the socket stays open in this
+// process, and each computer refuses the next session as already connected
+// until its receive timeout, 150 seconds later.
+type gatedConfig struct {
+	config.Wrapper
+	closed atomic.Bool
+}
+
+// IgnoredDevice is asked only before a connection's Hello, which a computer
+// needs to count the connection.
+func (c *gatedConfig) IgnoredDevice(id protocol.DeviceID) bool {
+	return c.closed.Load() || c.Wrapper.IgnoredDevice(id)
+}
+
+// stopApp stops Syncthing, which makes no new connection from here on, and
+// waits until it has stopped.
+func (r *running) stopApp(status svcutil.ExitStatus) {
+	r.gate.closed.Store(true)
+	r.app.Stop(status)
+}
+
 // stop stops the app; lib/syncthing closes the database itself.
 func (r *running) stop() {
 	r.stopDownloads()
-	r.app.Stop(svcutil.ExitSuccess)
+	r.endReads()
+	r.stopApp(svcutil.ExitSuccess)
 	r.app.Wait()
 	r.shutdown()
 }

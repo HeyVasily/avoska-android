@@ -2,13 +2,19 @@ package app.avoska.ui.files
 
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
-import app.avoska.R
+import app.avoska.Setup
+import app.avoska.Sort
 import app.avoska.SortOrder
 import app.avoska.engine.Connection
+import app.avoska.ui.pairing.AcceptMemory
+import app.avoska.ui.pairing.REFUSALS_BEFORE_ASKING
 import java.io.File
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
+import app.avoska.engine.NetworkLevel
+import app.avoska.engine.NetworkWait
+import app.avoska.engine.TransferClass
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.StateFlow
 import app.avoska.engine.SyncStatus
@@ -95,19 +101,22 @@ class FilesViewModelTest {
         val settings = AppSettings()
         val root = modelFor(engine, settings, DemoData.FOLDER_ID, "")
         root.selectSort(SortOrder.SIZE)
-        assertEquals(SortOrder.SIZE, settings.preferences.value.sortOrder)
+        assertEquals(Sort(SortOrder.SIZE), settings.preferences.value.sort)
+        // The chosen order again turns the direction around.
+        root.selectSort(SortOrder.SIZE)
+        val smallestFirst = Sort(SortOrder.SIZE, reversed = true)
+        assertEquals(smallestFirst, settings.preferences.value.sort)
         val series = modelFor(engine, settings, DemoData.FOLDER_ID, "Series")
         val rows = runBlocking { withTimeout(TIMEOUT) { series.uiState.first { !it.rows.isNullOrEmpty() } } }
-        assertEquals(SortOrder.SIZE, rows.sort)
-        assertEquals(sortRows(rows.rows!!, SortOrder.SIZE), rows.rows)
-        // Storage shows sizes first without changing the saved order; a choice there is saved.
-        settings.setSortOrder(SortOrder.DATE)
+        assertEquals(smallestFirst, rows.sort)
+        assertEquals(sortRows(rows.rows!!, smallestFirst), rows.rows)
+        // Storage shows the largest first without changing the saved sort; a choice there is saved.
         val storage = modelFor(engine, settings, DemoData.FOLDER_ID, "", fromStorage = true)
-        assertEquals(SortOrder.SIZE, storage.uiState.value.sort)
-        assertEquals(SortOrder.DATE, settings.preferences.value.sortOrder)
+        assertEquals(Sort(SortOrder.SIZE), storage.uiState.value.sort)
+        assertEquals(smallestFirst, settings.preferences.value.sort)
         storage.selectSort(SortOrder.NAME)
-        assertEquals(SortOrder.NAME, settings.preferences.value.sortOrder)
-        assertEquals(SortOrder.NAME, runBlocking { withTimeout(TIMEOUT) { storage.uiState.first { it.sort == SortOrder.NAME } } }.sort)
+        assertEquals(Sort(), settings.preferences.value.sort)
+        assertEquals(Sort(), runBlocking { withTimeout(TIMEOUT) { storage.uiState.first { it.sort == Sort() } } }.sort)
     }
 
     @Test
@@ -189,24 +198,74 @@ class FilesViewModelTest {
     }
 
     @Test
-    fun disconnectedStatusListsTheComputersAndSuggestsConnectingThem() {
-        val disconnected = engine.status.value.copy(
-            connection = Connection.NoDevice,
-            devices = engine.status.value.devices.map { it.copy(connected = false) },
-        )
+    fun pullToRefreshSendsChangesOnceAndAsksOnlyWhileRoamingAndDownloadNowAsksForWaitingFiles() {
+        val waits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI, TransferClass.LARGE to NetworkWait.WIFI)
         val wrapped = object : SyncEngine by engine {
-            override val status = MutableStateFlow(disconnected)
+            override val status = MutableStateFlow(engine.status.value.copy(networkWaits = waits, network = NetworkLevel.WIFI_MOBILE))
+            val once = mutableListOf<Set<TransferClass>>()
+            override fun syncOnce(classes: Set<TransferClass>): Boolean = once.add(classes)
         }
         val model = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "")
-        val details = model.uiState.value.connectionDetails
-        assertEquals(disconnected.devices, details.devices)
-        assertEquals(R.string.status_advice_connect, details.advice)
-        assertFalse(details.canRetry)
-        assertFalse(details.canOpenDiscovery)
+        fun shows(once: OnceConfirm?) = runBlocking { withTimeout(TIMEOUT) { model.uiState.first { it.once == once } } }
+        // On mobile data: no question, the changes go once.
+        model.refresh()
+        shows(null)
+        assertEquals(listOf(setOf(TransferClass.CHANGES)), wrapped.once)
+        // Roaming: asked first; Cancel does nothing.
+        wrapped.status.value = wrapped.status.value.copy(network = NetworkLevel.EVERYWHERE)
+        model.refresh()
+        shows(OnceConfirm(OnceTarget.Refresh, setOf(TransferClass.CHANGES), 0, 0, NetworkLevel.EVERYWHERE))
+        model.dismissOnce()
+        assertEquals(1, wrapped.once.size)
+        model.refresh()
+        model.confirmOnce()
+        assertEquals(2, wrapped.once.size)
+        shows(null)
+
+        // Download now of a file whose class waits asks first.
+        val file = row("Drone footage raw.mov")
+        model.onMenuAction(file, MenuAction.DOWNLOAD_NOW)
+        shows(OnceConfirm(OnceTarget.Download(file.entry.ref), waits.keys, file.entry.sizeBytes, 0, NetworkLevel.EVERYWHERE))
+    }
+
+    /** Many rounds: the state is built on another thread, which can see the question between its opening and its answer. */
+    @Test
+    fun aQuestionAnsweredAtOnceNeverStaysOnTheScreen() = runBlocking {
+        val waits = mapOf(TransferClass.CHANGES to NetworkWait.WIFI)
+        val wrapped = object : SyncEngine by engine {
+            override val status = MutableStateFlow(engine.status.value.copy(networkWaits = waits, network = NetworkLevel.EVERYWHERE))
+        }
+        val model = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "")
+        repeat(3_000) {
+            model.refresh()
+            withTimeout(TIMEOUT) { model.uiState.first { it.once != null } }
+            model.dismissOnce()
+            model.refresh()
+            model.dismissOnce()
+            withTimeout(TIMEOUT) { model.uiState.first { it.once == null } }
+        }
+    }
+
+    /** A connected computer that does not have this folder cannot bring its files. */
+    @Test
+    fun filesLooksAtTheComputersOfItsOwnFolder() {
+        val status = engine.status.value.let { s ->
+            s.copy(
+                devices = s.devices.map { it.copy(connected = it.id == DemoData.HOME_PC_ID) },
+                folders = s.folders.map { if (it.id == DemoData.FOLDER_ID) it.copy(deviceIds = listOf(DemoData.LAPTOP_ID, DemoData.NAS_ID)) else it },
+                connection = Connection.Online(1, 3),
+            )
+        }
+        val wrapped = object : SyncEngine by engine {
+            override val status = MutableStateFlow(status)
+        }
+        val details = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.details
+        assertEquals(listOf(DemoData.LAPTOP_ID, DemoData.NAS_ID), details.computers.map { it.id })
+        assertEquals(SyncReason.NotFound(localOnly = false), details.reason)
     }
 
     @Test
-    fun startupFailureCanRetryAndOffersDiscoveryForAnUnreadableChoice() {
+    fun startupFailureCanBeRetriedAndNamesAnUnreadableChoiceOfServers() {
         val wrapped = object : SyncEngine by engine {
             override val status = MutableStateFlow(engine.status.value.copy(connection = Connection.Failed("test")))
             var retries = 0
@@ -216,17 +275,11 @@ class FilesViewModelTest {
         try {
             settingsFile.writeText("networkServers=INVALID")
             val model = modelFor(wrapped, AppSettings(settingsFile), DemoData.FOLDER_ID, "")
-            val failed = model.uiState.value.connectionDetails
-            assertTrue(failed.canRetry)
-            assertTrue(failed.canOpenDiscovery)
-            assertEquals(R.string.network_servers_unreadable, failed.advice)
+            assertEquals(SyncReason.EngineFailed(serversUnreadable = true), model.uiState.value.details.reason)
             model.retryEngineStart()
             assertEquals(1, wrapped.retries)
-
-            val readable = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.connectionDetails
-            assertTrue(readable.canRetry)
-            assertFalse(readable.canOpenDiscovery)
-            assertEquals(R.string.status_advice_retry, readable.advice)
+            val readable = modelFor(wrapped, AppSettings(), DemoData.FOLDER_ID, "").uiState.value.details
+            assertEquals(SyncReason.EngineFailed(serversUnreadable = false), readable.reason)
         } finally {
             settingsFile.delete()
         }
@@ -327,6 +380,24 @@ class FilesViewModelTest {
         trusted.answerIntroducerOffer(peer, accept = false)
         assertTrue(settings.preferences.value.introducerOfferAnswered)
         assertNull(model(untrusted = false).uiState.value.introducerOffer)
+    }
+
+    @Test
+    fun aSetupHidesTheOffersItAcceptsAndCountsTheComputersNotReady() {
+        runBlocking { engine.addDevice(DemoData.SCANNED_DEVICE_ID) }
+        engine.connectPendingDevices()
+        val settings = AppSettings()
+        val accepts = MutableStateFlow(AcceptMemory())
+        val viewModel = FilesViewModel(engine, settings, DemoData.FOLDER_ID, "", setupAccepts = accepts).also(models::add)
+        assertEquals(1, viewModel.uiState.value.offers.size)
+        assertEquals(0, viewModel.uiState.value.notReady)
+        settings.updateSetup { Setup.adding(it, DemoData.SCANNED_DEVICE_ID, hasFolders = true) }
+        val state = runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { it.notReady == 1 } } }
+        assertEquals(emptyList<OfferItem>(), state.offers)
+        // The engine refused it too often: here it is asked as on Your computers.
+        val offer = engine.status.value.pendingOffers.single()
+        accepts.value = AcceptMemory(refused = mapOf(offer to AcceptMemory.Refusal(REFUSALS_BEFORE_ASKING, 0)))
+        runBlocking { withTimeout(TIMEOUT) { viewModel.uiState.first { state -> state.offers.map { it.offer } == listOf(offer) } } }
     }
 
     @Test
@@ -652,6 +723,11 @@ class FilesViewModelTest {
         assertNull(viewModel.uiState.value.noPlayer)
         assertNull(viewModel.uiState.value.message)
 
+        // A share that found no app is not about playing the video.
+        viewModel.opened(OpenRequest(video, null, share = true), OpenResult.NO_APP)
+        assertEquals(FilesMessage.NoApp, withTimeout(TIMEOUT) { viewModel.uiState.first { it.message != null || it.noPlayer != null } }.message)
+        viewModel.messageShown()
+
         // An app package opens again once the user allowed installs in the system screen.
         val apk = OpenRequest(FileRef(DemoData.FOLDER_ID, "App.apk"), null, chooseApp = true)
         viewModel.opened(apk, OpenResult.INSTALL_NOT_ALLOWED)
@@ -911,6 +987,19 @@ class FilesViewModelTest {
     }
 
     @Test
+    fun shareHandsTheCopyOverAsItIsWithoutADownload() = runBlocking {
+        // An outdated copy: Share must not fetch the new version first.
+        val talk = row("Conference talk.mp4")
+        assertEquals(EntryState.Outdated, talk.entry.state)
+        val model = slowLookup(CompletableDeferred(Unit))
+        model.onMenuAction(talk, MenuAction.SHARE)
+        val request = withTimeout(TIMEOUT) { model.uiState.first { it.open != null } }.open
+        val target = OpenTarget(java.io.File("/library/Conference talk.mp4"), "Conference talk.mp4")
+        assertEquals(OpenRequest(talk.entry.ref, target, share = true), request)
+        assertNull(engine.status.value.sync)
+    }
+
+    @Test
     fun leavingTheScreenDuringTheLookupCancelsTheOpen() = runBlocking {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         val model = slowLookup(gate)
@@ -1072,9 +1161,9 @@ class FilesViewModelTest {
 
         val back = launch(Dispatchers.Default) { model.uiState.collect {} }
         withTimeout(TIMEOUT) { reads.first { it > before } }
-        settings.setSortOrder(SortOrder.DATE)
-        val returned = withTimeout(TIMEOUT) { model.uiState.first { it.sort == SortOrder.DATE } }
-        assertEquals(sortRows(rows!!, SortOrder.DATE), returned.rows)
+        settings.setSort(Sort(SortOrder.DATE))
+        val returned = withTimeout(TIMEOUT) { model.uiState.first { it.sort == Sort(SortOrder.DATE) } }
+        assertEquals(sortRows(rows!!, Sort(SortOrder.DATE)), returned.rows)
         back.cancel()
     }
 

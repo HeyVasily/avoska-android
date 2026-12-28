@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Avoska: your Syncthing files on Android</title>
+<meta name="description" content="Avoska is a Syncthing app for Android. Turn on the files you want on the phone; they arrive by themselves in short background jobs, on the networks you choose.">
+<link rel="canonical" href="https://heyvasily.com/avoska-android/">
+<link rel="icon" href="img/avoska-logo.svg">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Avoska">
+<meta property="og:url" content="https://heyvasily.com/avoska-android/">
+<meta property="og:title" content="Avoska: carry just the files you pick">
+<meta property="og:description" content="A Syncthing app for Android. Turn on the files you want on the phone; they arrive by themselves, on the networks you choose.">
+<meta property="og:image" content="https://heyvasily.com/avoska-android/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Avoska: files from your computers, always at hand">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+/* Colours of the app: ui/theme/Theme.kt, StatusColors and ic_launcher_background. */
+:root {
+  --bg: #F7F9FC; --surface: #FFFFFF; --ink: #1A1C20; --muted: #5A5F6B;
+  --primary: #2B5FC7; --on-primary: #FFFFFF; --container: #D9E4FB; --lavender: #ECE7FF;
+  --ok: #1E6B3F; --warn: #8F4400; --line: #DDE2EC; --track: #C9D3E8; --frame: #FFFFFF;
+  --shadow: 0 18px 44px rgba(20, 24, 60, .22);
+  --hero: linear-gradient(170deg, #ECE7FF 0%, #D9E4FB 100%); --charge: #C3D4F7;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111318; --surface: #1B1F27; --ink: #E3E5EA; --muted: #A4AAB6;
+    --primary: #A9C4FF; --on-primary: #0B2B66; --container: #243352; --lavender: #1E1A33;
+    --ok: #7FD6A0; --warn: #FFB877; --line: #2A2F39; --track: #2F3644; --frame: #2A2F39;
+    --shadow: 0 18px 44px rgba(0, 0, 0, .5);
+    --hero: linear-gradient(170deg, #1E1A33 0%, #243352 100%); --charge: #2C426E;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 17px/1.55 Roboto, system-ui, -apple-system, "Segoe UI", sans-serif; }
+img { max-width: 100%; }
+a { color: var(--primary); text-underline-offset: 3px; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+h1, h2, h3 { line-height: 1.15; margin: 0; text-wrap: balance; }
+h1 { font-size: clamp(34px, 8.6vw, 56px); letter-spacing: -.02em; font-weight: 700; }
+h2 { font-size: clamp(26px, 6vw, 36px); letter-spacing: -.01em; font-weight: 700; }
+h3 { font-size: 19px; font-weight: 600; }
+p { margin: 0; }
+section { padding: 56px 0; }
+.sub { color: var(--muted); margin-top: 10px; max-width: 40em; }
+
+/* Phone frame: drawn here, so the page uses the plain screenshots of docs/store/capture.sh. */
+.phone { display: block; padding: 3.2%; border-radius: 11.5% / 6.6%; background: var(--frame);
+  box-shadow: var(--shadow); }
+.phone img { display: block; width: 100%; height: auto; aspect-ratio: 9 / 16;
+  border-radius: 9% / 5.1%; }
+
+/* Hero */
+.hero { background: var(--hero); padding: 28px 0 0; overflow: hidden; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 22px; }
+.brand img { width: 44px; height: 44px; }
+.eyebrow { margin-top: 28px; color: var(--primary); font-weight: 600; font-size: 15px;
+  letter-spacing: .02em; }
+.hero h1 { margin-top: 8px; }
+.lead { margin-top: 16px; font-size: 19px; line-height: 1.45; max-width: 30em; }
+.cta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 52px;
+  padding: 0 24px; border-radius: 26px; font-weight: 600; text-decoration: none;
+  background: var(--primary); color: var(--on-primary); }
+.btn.tonal { background: var(--surface); color: var(--primary); }
+.meta { margin-top: 14px; color: var(--muted); font-size: 15px; }
+.hero .phone { width: 270px; margin: 36px auto -150px; }
+
+/* What it looks like */
+.shots { display: grid; grid-auto-flow: column; grid-auto-columns: 232px; gap: 20px;
+  list-style: none; margin: 28px -20px 0; padding: 4px 20px 34px; overflow-x: auto;
+  scroll-snap-type: x mandatory; scroll-padding-left: 20px; }
+.shots li { scroll-snap-align: start; display: flex; flex-direction: column; }
+.shots .phone { margin-top: auto; }
+.shots h3 { display: flex; gap: 10px; align-items: baseline; }
+.shots h3 b { color: var(--primary); }
+.shots p { color: var(--muted); font-size: 15.5px; line-height: 1.4; margin: 6px 0 16px; }
+
+/* A day with Avoska */
+.day { background: var(--surface); border-radius: 28px; padding: 22px 18px 20px; margin-top: 28px;
+  border: 1px solid var(--line); }
+.clock { position: relative; height: 92px; margin: 4px 6px 0; }
+.band { position: absolute; top: 34px; height: 30px; left: 0; right: 0; border-radius: 8px;
+  background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+.band i { position: absolute; top: 0; bottom: 0; background: var(--charge); }
+.band em { position: absolute; left: 29.17%; width: 46.5%; top: 0; bottom: 0; display: grid; place-items: center;
+  font-style: normal; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.run { position: absolute; top: 30px; height: 38px; min-width: 3px; border-radius: 2px;
+  background: var(--primary); transform: translateX(-50%); }
+.run.you { background: var(--ink); width: 12px; height: 12px; top: 43px; border-radius: 50%;
+  border: 3px solid var(--surface); box-sizing: content-box; }
+.pin { position: absolute; top: 0; width: 22px; height: 22px; border-radius: 50%;
+  transform: translateX(-50%); background: var(--primary); color: var(--on-primary);
+  font-size: 13px; font-weight: 700; line-height: 22px; text-align: center; }
+.pin.you { background: var(--ink); color: var(--surface); }
+.hours { position: absolute; top: 70px; left: 0; right: 0; font-size: 12.5px; color: var(--muted); }
+.hours span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.hours span:first-child { transform: none; }
+.hours span:last-child { transform: translateX(-100%); }
+.keys { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13.5px; color: var(--muted); margin: 2px 6px 0; }
+.keys span::before { content: ""; display: inline-block; width: 22px; height: 10px; border-radius: 3px;
+  margin-right: 6px; background: var(--charge); vertical-align: -1px; border: 1px solid var(--line); }
+.keys span.bat::before { background: var(--bg); }
+.legend { list-style: none; margin: 18px 0 0; padding: 0; display: grid; gap: 12px; }
+.legend li { display: grid; grid-template-columns: 22px 1fr; gap: 12px; font-size: 16px; line-height: 1.4; }
+.legend .pin { position: static; transform: none; margin-top: 1px; }
+.legend b { font-weight: 600; }
+.rule { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); font-weight: 600; }
+.rule small { display: block; font-weight: 400; color: var(--muted); font-size: 14.5px; margin-top: 4px; }
+.facts { display: grid; gap: 0; margin-top: 14px; }
+.facts div { padding: 16px 4px; border-bottom: 1px solid var(--line); }
+.facts div:last-child { border-bottom: 0; }
+.facts p { color: var(--muted); font-size: 15.5px; line-height: 1.45; margin-top: 6px; }
+
+/* Which app fits */
+.fit { display: grid; grid-auto-flow: column; grid-auto-columns: 296px; gap: 14px; margin: 28px -20px 0;
+  padding: 0 20px 6px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-left: 20px; }
+.fit article { scroll-snap-align: start; }
+.fit article { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; padding: 18px; }
+.fit article.own { border: 2px solid var(--primary); }
+.fit h3 small { display: block; font-size: 14px; font-weight: 400; color: var(--muted); margin-top: 4px; }
+.fit dl { margin: 12px 0 0; display: grid; gap: 10px; font-size: 15.5px; line-height: 1.4; }
+.fit dt { font-size: 12.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.fit dd { margin: 1px 0 0; }
+.src { margin-top: 14px; font-size: 14px; color: var(--muted); }
+
+/* Install */
+.install { background: var(--hero); }
+.play { list-style: none; counter-reset: s; margin: 22px 0 0; padding: 0; display: grid; gap: 10px; max-width: 34em; }
+.play li { counter-increment: s; display: grid; grid-template-columns: 30px 1fr; gap: 12px; align-items: start; }
+.play li::before { content: counter(s); width: 30px; height: 30px; border-radius: 50%; background: var(--surface);
+  color: var(--primary); font-weight: 700; text-align: center; line-height: 30px; font-size: 15px; }
+footer { padding: 28px 0 40px; font-size: 15px; color: var(--muted); }
+footer nav { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; }
+
+@media (min-width: 860px) {
+  section { padding: 80px 0; }
+  .hero { padding-top: 36px; }
+  .hero .wrap { display: grid; grid-template-columns: 1fr 330px; column-gap: 60px; align-items: start; }
+  .hero .text { padding-bottom: 72px; }
+  .eyebrow { margin-top: 72px; }
+  .lead { font-size: 21px; }
+  .hero .phone { width: 330px; margin: 16px 0 -120px; }
+  .shots { grid-auto-flow: row; grid-template-columns: repeat(4, 1fr); gap: 28px; margin: 36px 0 0;
+    padding: 0; overflow: visible; }
+  .day { padding: 32px 36px; }
+  .legend { grid-template-columns: 1fr 1fr; gap: 16px 36px; }
+  .facts { grid-template-columns: repeat(3, 1fr); gap: 36px; margin-top: 22px; }
+  .facts div { border-bottom: 0; padding: 12px 0 0; }
+  .fit { grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); margin: 36px 0 0; padding: 0; overflow: visible; }
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="text">
+      <div class="brand"><img src="img/avoska-logo.svg" alt="">Avoska</div>
+      <p class="eyebrow">A Syncthing app for Android</p>
+      <h1>Carry just the files you pick.</h1>
+      <p class="lead">See everything your computers share. Turn on what you want on the phone. It arrives by itself, in short background jobs, on the networks you choose.</p>
+      <div class="cta">
+        <a class="btn" href="https://github.com/HeyVasily/avoska-android/releases/latest">Get the APK on GitHub</a>
+        <a class="btn tonal" href="#install">Join the Google Play test</a>
+      </div>
+      <p class="meta">Android 14 and newer · Open source · Built on Syncthing</p>
+    </div>
+    <picture class="phone">
+      <source srcset="img/store-files-dark.png" media="(prefers-color-scheme: dark)">
+      <img src="img/store-files-light.png" width="720" height="1280" alt="Avoska's file list: folders from the computers, each with a switch that keeps it on the phone">
+    </picture>
+  </div>
+</header>
+
+<main>
+<section>
+  <div class="wrap">
+    <h2>Ready in a few taps</h2>
+    <ol class="shots">
+      <li>
+        <h3><b>1</b>Scan your computer</h3>
+        <p>Scan the QR code that Syncthing shows on the computer and approve the phone there. Shared folders appear by themselves.</p>
+        <picture class="phone">
+          <source srcset="img/store-setup-dark.png" media="(prefers-color-scheme: dark)">
+          <img loading="lazy" src="img/store-setup-light.png" width="720" height="1280" alt="Your computers: Home PC is ready with one folder, Laptop is connected">
+        </picture>
+      </li>
+      <li>
+        <h3><b>2</b>Turn on what you want</h3>
+        <p>A switch on every file and folder. What you turn on downloads by itself, and so do its new versions.</p>
+        <picture class="phone">
+          <source srcset="img/store-files-syncing-dark.png" media="(prefers-color-scheme: dark)">
+          <img loading="lazy" src="img/store-files-syncing-light.png" width="720" height="1280" alt="A sync in progress, with Pause and Stop">
+        </picture>
+      </li>
+      <li>
+        <h3><b>3</b>Open it anywhere</h3>
+        <p>Everything you keep works offline. Videos play in Avoska; other files open in the app you choose.</p>
+        <picture class="phone">
+          <source srcset="img/store-files-on-device-dark.png" media="(prefers-color-scheme: dark)">
+          <img loading="lazy" src="img/store-files-on-device-light.png" width="720" height="1280" alt="On device: the apps and books kept on the phone">
+        </picture>
+      </li>
+      <li>
+        <h3><b>4</b>Know what it waits for</h3>
+        <p>When a sync waits, Avoska names the reason and offers the next step.</p>
+        <picture class="phone">
+          <source srcset="img/store-status-dark.png" media="(prefers-color-scheme: dark)">
+          <img loading="lazy" src="img/store-status-light.png" width="720" height="1280" alt="Waiting for Wi&#8209;Fi: the phone is on mobile data, with a Change setting button">
+        </picture>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section id="day" style="padding-top:0">
+  <div class="wrap">
+    <h2>A day with Avoska</h2>
+    <p class="sub">Avoska syncs the way Android apps are meant to work in the background: in short jobs that Android schedules.</p>
+    <div class="day">
+      <div class="clock" role="img" aria-label="Example day: hourly checks while the phone charges at night, one sync on battery in the evening, the user opens the app at half past eight, and a download after the phone is back on the charger at eleven">
+        <span class="pin" style="left:13.2%">1</span>
+        <span class="pin" style="left:75.7%">2</span>
+        <span class="pin you" style="left:85.4%">3</span>
+        <span class="pin" style="left:97.2%">4</span>
+        <div class="band"><i style="left:0;width:29.17%"></i><i style="left:95.83%;width:4.17%"></i><em>Syncthing rests</em></div>
+        <i class="run" style="left:0.7%"></i><i class="run" style="left:4.86%"></i><i class="run" style="left:9.03%"></i><i class="run" style="left:13.2%"></i><i class="run" style="left:17.36%"></i><i class="run" style="left:21.53%"></i><i class="run" style="left:25.7%"></i>
+        <i class="run" style="left:75.7%"></i>
+        <i class="run you" style="left:85.4%"></i>
+        <i class="run" style="left:97.2%;width:1.74%"></i>
+        <div class="hours"><span style="left:0">0:00</span><span style="left:25%">6:00</span><span style="left:50%">12:00</span><span style="left:75%">18:00</span><span style="left:100%">24:00</span></div>
+      </div>
+      <p class="keys"><span>On charge, home Wi&#8209;Fi</span><span class="bat">On battery</span></p>
+      <ol class="legend">
+        <li><span class="pin">1</span><span><b>On charge, about once an hour,</b> Avoska listens for your computer on the local network. When it answers, they sync on the spot. A computer elsewhere syncs over the internet, 4 hours after the last sync.</span></li>
+        <li><span class="pin">2</span><span><b>On battery, one sync</b> 12 hours after the last one.</span></li>
+        <li><span class="pin you">3</span><span><b>You open Avoska</b> on mobile data and turn on a film. The list refreshes at once; the film waits for Wi&#8209;Fi.</span></li>
+        <li><span class="pin">4</span><span><b>Back on the charger at home,</b> the next check finds your computer and brings the film.</span></li>
+      </ol>
+      <p class="rule">Syncthing starts with each sync and stops when the work is done.
+        <small>An example day. Android picks the exact moments.</small></p>
+    </div>
+    <div class="facts">
+      <div><h3>Your networks</h3><p>Changes and small files sync on Wi&#8209;Fi and mobile data, large files on Wi&#8209;Fi. Both are yours to set, from Local only to Everywhere.</p></div>
+      <div><h3>Local first</h3><p>A computer on the same Wi&#8209;Fi or on the phone's hotspot always syncs, straight over the local network.</p></div>
+      <div><h3>Device to device</h3><p>Files travel between your own devices, encrypted end to end by Syncthing.</p></div>
+    </div>
+  </div>
+</section>
+
+<section style="padding-top:0">
+  <div class="wrap">
+    <h2>Which Syncthing app fits you?</h2>
+    <p class="sub">Each of these apps brings Syncthing to Android in its own way.</p>
+    <div class="fit">
+      <article class="own">
+        <h3>Avoska<small>Chosen files from your computers, at hand on the phone.</small></h3>
+        <dl>
+          <div><dt>In the background</dt><dd>Short Android jobs: about hourly on charge, 12 hours apart on battery, at once when you ask. Syncthing stops after each.</dd></div>
+          <div><dt>On the phone</dt><dd>The files you turn on, kept inside the app. Browse the rest; play videos in the app.</dd></div>
+          <div><dt>Setup</dt><dd>Scan your computer's QR code. Its folders appear by themselves.</dd></div>
+          <div><dt>Android</dt><dd>14 and newer</dd></div>
+        </dl>
+      </article>
+      <article>
+        <h3><a href="https://github.com/researchxxl/syncthing-android">Syncthing-Fork</a><small>Whole folders in step, both ways.</small></h3>
+        <dl>
+          <div><dt>In the background</dt><dd>Syncthing keeps running under the run conditions you set: Wi&#8209;Fi networks, power source, battery level, a time schedule. A persistent notification shows it.</dd></div>
+          <div><dt>On the phone</dt><dd>Whole Syncthing folders in the phone's storage, sending and receiving. Ignore patterns narrow them.</dd></div>
+          <div><dt>Setup</dt><dd>A welcome wizard for permissions, then devices and folders as in Syncthing, with a QR scanner.</dd></div>
+          <div><dt>Android</dt><dd>6.0 and newer</dd></div>
+        </dl>
+      </article>
+      <article>
+        <h3><a href="https://github.com/chenxiaolong/BasicSync">BasicSync</a><small>Syncthing as you know it from the computer.</small></h3>
+        <dl>
+          <div><dt>In the background</dt><dd>Syncthing runs under run conditions for network and battery or on a time schedule, with a manual mode.</dd></div>
+          <div><dt>On the phone</dt><dd>Whole Syncthing folders, also on SD cards and USB drives.</dd></div>
+          <div><dt>Setup</dt><dd>Syncthing's own web UI, with a folder picker and a QR scanner added.</dd></div>
+          <div><dt>Android</dt><dd>8 and newer</dd></div>
+        </dl>
+      </article>
+    </div>
+    <p class="src">Checked in December 2026. <a href="https://github.com/HeyVasily/avoska-android/blob/master/docs/comparison.md">Sources</a></p>
+  </div>
+</section>
+
+<section class="install" id="install">
+  <div class="wrap">
+    <h2>Get Avoska</h2>
+    <p class="sub" style="color:inherit">You need Syncthing on a computer and a phone with Android 14 or newer.</p>
+    <div class="cta"><a class="btn" href="https://github.com/HeyVasily/avoska-android/releases/latest">Get the APK on GitHub</a></div>
+    <p style="margin-top:28px;font-weight:600">On Google Play, Avoska is in a closed test that anyone can join:</p>
+    <ol class="play">
+      <li><span>Join the <a href="https://groups.google.com/g/avoska-testers">Avoska testers</a> group.</span></li>
+      <li><span>Open the <a href="https://play.google.com/apps/testing/app.avoska">test page</a> with the same Google account and tap <i>Become a tester</i>.</span></li>
+      <li><span>Install <a href="https://play.google.com/store/apps/details?id=app.avoska">Avoska from Google Play</a>.</span></li>
+    </ol>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Avoska is an independent project built on <a href="https://syncthing.net">Syncthing</a>. An <i>avoska</i> is a string bag: light, always at hand, filled with exactly what you choose.</p>
+    <nav>
+      <a href="https://github.com/HeyVasily/avoska-android">Source code</a>
+      <a href="https://github.com/HeyVasily/avoska-android/blob/master/docs/privacy.md">Privacy</a>
+      <a href="https://github.com/HeyVasily/avoska-android/issues">Feedback</a>
+      <a href="https://heyvasily.com/">HeyVasily</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

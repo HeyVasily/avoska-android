@@ -190,7 +190,7 @@ func (p *partialFile) load(ctx context.Context, fi protocol.FileInfo, reader io.
 		return err
 	}
 	bitmapBytes := (len(fi.Blocks) + 7) / 8
-	raw, err := p.readBitmap(bitmapBytes)
+	raw, err := p.readBitmap(bitmapBytes, len(p.folder)+len(fi.Name))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -318,7 +318,7 @@ func verifyOnDisk(ctx context.Context, reader io.ReaderAt, fi protocol.FileInfo,
 	return nil
 }
 
-func (p *partialFile) readBitmap(bitmapBytes int) ([]byte, error) {
+func (p *partialFile) readBitmap(bitmapBytes, nameBytes int) ([]byte, error) {
 	f, err := p.root.OpenFile(p.bitmap, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -327,8 +327,9 @@ func (p *partialFile) readBitmap(bitmapBytes int) ([]byte, error) {
 	if _, err := stamp(f); err != nil {
 		return nil, err
 	}
-	// The encoding adds base64 and a fixed-size header.
-	return io.ReadAll(io.LimitReader(f, 2*int64(bitmapBytes)+1024+20*flushBatch))
+	// The encoding adds base64, a fixed-size header, and up to six bytes for a
+	// byte of the folder ID and the name (\u003c).
+	return io.ReadAll(io.LimitReader(f, 2*int64(bitmapBytes)+6*int64(nameBytes)+1024+20*flushBatch))
 }
 
 func (p *partialFile) verified(i int) bool {

@@ -1,5 +1,6 @@
 package app.avoska.ui
 
+import app.avoska.Setup
 import app.avoska.engine.Device
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.FolderOffer
@@ -19,9 +20,11 @@ internal data class NavState(
     val offersRead: Boolean = true,
     /** Folders being removed on this device, which are gone before the configuration shows it. */
     val removing: Set<String> = emptySet(),
+    /** The user sets up computers and has not gone on to Files: Your computers is the home screen. */
+    val setupHome: Boolean = false,
 )
 
-internal fun EngineStatus.navState() = NavState(
+internal fun EngineStatus.navState(setup: Setup? = null) = NavState(
     devices = devices,
     offers = pendingOffers,
     folders = folders,
@@ -29,6 +32,7 @@ internal fun EngineStatus.navState() = NavState(
     live = listSource == ListSource.LIVE || offersRead,
     offersRead = offersRead,
     removing = removingFolders,
+    setupHome = setup?.filesOpened == false,
 )
 
 /** The folder the user picked on the password form [screen], which its key does not hold. */
@@ -41,44 +45,14 @@ internal data class FormInputs(
     val submitted: Set<Screen.FolderPassword> = emptySet(),
 )
 
-/** A computer added on the screen with route [origin]; its wait screen opens there once published. */
-internal data class PendingWait(val deviceId: String, val origin: String)
-
-/**
- * The wait of [pending] to open now, if any, and the ones still outstanding. A wait opens once the
- * configuration has its computer and its origin is on top; it ends when its origin leaves [stack].
- */
-internal fun nextWait(pending: List<PendingWait>, stack: List<Screen>, devices: List<Device>): Pair<PendingWait?, List<PendingWait>> {
-    val outstanding = pending.filter { wait -> stack.any { it.route == wait.origin } }
-    val open = outstanding.firstOrNull { wait ->
-        stack.last().route == wait.origin && devices.any { it.id == wait.deviceId }
-    }
-    return open to outstanding.filter { it != open }
-}
-
-fun startStack(status: EngineStatus): List<Screen> = reconcileStack(emptyList(), status)
+fun startStack(status: EngineStatus, setup: Setup? = null): List<Screen> = reconcileStack(emptyList(), status, setup)
 
 internal fun reconcileStack(
     stack: List<Screen>,
     status: EngineStatus,
+    setup: Setup? = null,
     inputs: FormInputs = FormInputs(),
-): List<Screen> = reduceStack(stack, status.navState(), inputs)
-
-/**
- * First run: the computer whose offer pairing shows, or null without a pending offer. The
- * [current] one while it offers, then a connected one, then the first. Until the offers are
- * read, the [current] one stays unless the configuration shows it removed.
- */
-internal fun offeringDevice(state: NavState, current: String?): String? {
-    if (!state.offersRead) return current?.takeIf { id -> !state.live || state.devices.any { it.id == id } }
-    val offering = state.devices.filter { device -> state.offers.any { it.deviceId == device.id } }
-    return (offering.firstOrNull { it.id == current } ?: offering.firstOrNull { it.connected } ?: offering.firstOrNull())?.id
-}
-
-/** The screen pairing shows for [state]. */
-internal fun pairingHome(state: NavState, current: String?): Screen =
-    offeringDevice(state, current)?.let { Screen.ConnectFolder(it, firstRun = true) }
-        ?: if (state.devices.isEmpty()) Screen.AddDevice(firstRun = true) else Screen.Computers
+): List<Screen> = reduceStack(stack, status.navState(setup), inputs)
 
 /**
  * Whether the offer form [screen] can still accept its offer: the computer offers the folder
@@ -108,45 +82,36 @@ private fun passwordFormValid(screen: Screen.FolderPassword, state: NavState, in
  * The back stack [state] calls for, given the user's [stack]. It is applied on start, on restore,
  * after every navigation and on every change of [state], so no screen outlives its reason.
  *
- * The bottom screen follows the state:
- * - A configured folder: Files, or the folder list for several.
- * - No folder and a computer with a pending offer: that computer's wait screen, where its offer
- *   is accepted automatically when eligible.
- * - No folder, computers configured, no offer: the computers with their connection state.
- * - No folder and no computer: Add a device.
+ * The bottom screen follows the state: Your computers without a folder and until the user leaves
+ * an open setup for Files; otherwise Files, or the folder list for several folders.
  *
  * Every other screen of [stack] stays, in order, while the state still supports it:
- * - Pairing screens ([Screen.firstRun]) only while no folder is configured: Add a device above the
- *   computers, My device ID above the computers or Add a device, and the password form of a
- *   pending offer of any configured computer. Discovery and relays stays above any bottom screen.
- * - Files and the storage list while their folder exists, a wait screen while its computer is
- *   configured, and a password form while its offer is there or, once it submitted, its folder.
- *   Until the live configuration is read, a folder or computer missing from the cache counts as
- *   there, except a folder being removed on this device.
- * - Settings and the rest always.
+ * - The screens opened from Your computers ([Screen.firstRun]) while it is below them, the password
+ *   form also only while its offer is there or, once it submitted, its folder.
+ * - Files and the storage list while their folder exists. Until the live configuration is read, a
+ *   folder or computer missing from the cache counts as there, except a folder being removed on
+ *   this device.
+ * - Your computers, Settings and the rest always.
  */
 internal fun reduceStack(stack: List<Screen>, state: NavState, inputs: FormInputs = FormInputs()): List<Screen> {
     val ids = state.folders.map { it.id }.toSet()
-    val devices = state.devices.map { it.id }.toSet()
-    val bottom = stack.firstOrNull()
-    // A pairing bottom screen gives way to the one the state calls for.
-    val above = if (bottom?.firstRun == true && bottom !is Screen.NetworkServers) stack.drop(1) else stack
-    val home = if (ids.isEmpty()) pairingHome(state, (bottom as? Screen.ConnectFolder)?.takeIf { it.firstRun }?.deviceId) else null
+    val computersHome = ids.isEmpty() || state.setupHome
+    // As the bottom screen it gives way to the one the state calls for. When it becomes the home
+    // screen while open above Files, it stays on the screen and what was below it goes.
+    val openAt = stack.lastIndexOf(Screen.Computers)
+    val above = if (openAt == 0 || (openAt > 0 && computersHome)) stack.drop(openAt + 1) else stack
+    val fromComputers = if (computersHome) above.toSet() else above.dropWhile { it != Screen.Computers }.toSet()
     val kept = above.filter { screen ->
-        when (screen) {
-            Screen.Computers -> false
-            is Screen.AddDevice -> !screen.firstRun || home == Screen.Computers
-            is Screen.DeviceId -> !screen.firstRun || home == Screen.Computers || home is Screen.AddDevice
-            is Screen.ConnectFolder -> !screen.firstRun && (!state.live || screen.deviceId in devices)
-            is Screen.FolderPassword -> (!screen.firstRun || home != null) && passwordFormValid(screen, state, inputs)
+        (!screen.firstRun || screen in fromComputers) && when (screen) {
+            is Screen.FolderPassword -> passwordFormValid(screen, state, inputs)
             // A startup cache can lack a folder: only the live configuration or a running removal shows it gone.
             is Screen.Files -> screen.folderId in ids || (!state.live && screen.folderId !in state.removing)
             Screen.StorageFolders, is Screen.Search -> ids.isNotEmpty() || (!state.live && state.removing.isEmpty())
-            Screen.Folders -> home == null
+            Screen.Folders -> !computersHome
             else -> true
         }
-    }
-    if (home != null) return (listOf(home) + kept).distinct()
+    }.distinct()
+    if (computersHome) return listOf(Screen.Computers) + kept
     val base = kept.takeWhile { it == Screen.Folders || it is Screen.Files }
     val files = base.filterIsInstance<Screen.Files>()
     val root = if (ids.size == 1) {

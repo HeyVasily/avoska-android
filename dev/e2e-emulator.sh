@@ -6,13 +6,16 @@
 # or, with E2E_VLC_APK, opening and seeking a video in VLC. See docs/verification.md.
 #
 # Usage: bash dev/e2e-emulator.sh [--screenshots]
-#   --screenshots  also saves docs/design/screenshots/real-*.png (light and dark)
+#   --screenshots  also saves docs/design/screenshots/real-*.png (light and dark) and,
+#                  with E2E_CONNECTED=1, the player scenes of dev/screenshots.sh
 # Env: ANDROID_HOME, ANDROID_NDK_HOME (as for dev/build-app.sh).
 #   E2E_API (default 36) selects the android-broker image.
 #   E2E_CONNECTED=1 uses a connected x86_64 emulator (select with ANDROID_SERIAL).
 #   E2E_HOST_IP overrides the address the emulator dials (default: 10.0.2.2 when connected,
 #   otherwise this host's source address for its default route).
 #   E2E_VLC_APK=path/to/vlc.apk runs the VLC scenario (dev/fetch-vlc.sh downloads the APK).
+#   E2E_SCENARIOS=main|backup runs one part of the suite (default: both); upgrade instead installs
+#     this build over the last release (dev/build-previous-release.sh) and checks that it goes on.
 #   E2E_TIMEOUT_SCALE (default 1) multiplies every wait's timeout.
 #   E2E_DELAY_SEED replays seeded delays between device actions. E2E_LANE labels the result.
 # Results: .build/e2e/result.txt; waits and their headroom in .build/e2e/waits.jsonl and
@@ -168,8 +171,10 @@ cd "$ROOT"
 ./gradlew --console=plain "${AVOSKA_GRADLE_INFO:--q}" --dependency-verification strict \
   ${AVOSKA_GRADLE_OFFLINE:+"--offline"} assembleDebug
 APK="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+SCREENS_APK="$ROOT/e2e/build/outputs/apk/debug/e2e-debug.apk"
 # Byte range of the x86_64 bridge library inside the APK, start:end, for the maps check.
-GOJNI_RANGE="$(python3 -I - "$APK" <<'PY'
+gojni_range() {
+  python3 -I - "$1" <<'PY'
 import struct, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z, open(sys.argv[1], "rb") as f:
     info = z.getinfo("lib/x86_64/libgojni.so")
@@ -178,7 +183,15 @@ with zipfile.ZipFile(sys.argv[1]) as z, open(sys.argv[1], "rb") as f:
     start = info.header_offset + 30 + name_len + extra_len
     print(f"{start}:{start + info.compress_size}")
 PY
-)"
+}
+GOJNI_RANGE="$(gojni_range "$APK")"
+if [ "${E2E_SCENARIOS:-}" = upgrade ]; then
+  bash dev/build-previous-release.sh
+  export NEW_APK="$APK" NEW_GOJNI_RANGE="$GOJNI_RANGE" OLD_VERSION
+  APK="$ROOT/.build/previous-release/app-debug.apk"
+  GOJNI_RANGE="$(gojni_range "$APK")"
+  OLD_VERSION="$(cat "$ROOT/.build/previous-release/tag")"
+fi
 (cd engine && go test -c -tags noassets -o "$OUT/peer.test" . && go build -o "$OUT/strelaysrv" github.com/syncthing/syncthing/cmd/strelaysrv)
 
 # The peer: the harness test binary in helper mode, i.e. stock Syncthing from the pinned module,
@@ -205,6 +218,10 @@ cleanup_peer() {
   if [ -n "${gate_pid:-}" ]; then
     kill "$gate_pid" 2>/dev/null || true
     wait "$gate_pid" 2>/dev/null || true
+  fi
+  if [ -n "${wan_gate_pid:-}" ]; then
+    kill "$wan_gate_pid" 2>/dev/null || true
+    wait "$wan_gate_pid" 2>/dev/null || true
   fi
   if [ -n "$peer_pid" ]; then
     kill "$peer_pid" 2>/dev/null || true
@@ -289,6 +306,23 @@ python3 -I "$ROOT/dev/e2e/peer_gate.py" serve "$BIND_IP" "${PEER_LISTEN##*:}" "$
 gate_pid=$!
 wait_for 15 "peer gate listens" gate_ready
 PEER_BEP="$HOST_IP:$relay_port"
+# A peer address the phone does not count as local, for the mobile data case: the host's routed
+# address, outside the guest's 10.0.2.0/24. In broker mode that is HOST_IP itself, which the case
+# drops from alwaysLocalNets while it runs.
+PEER_WAN_BEP="$PEER_BEP"
+WAN_GATE_PORT="$GATE_PORT"
+if [ "$PEER_ON_LINK" = 1 ]; then
+  WAN_IP="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+  [ -n "$WAN_IP" ] || die "could not find the host's routed address for the mobile data case"
+  wan_gate_ready() { #@observer
+    [ -s "$PEER_RUN/wan-gate" ] || return 2
+    read -r wan_port WAN_GATE_PORT <"$PEER_RUN/wan-gate" || return 2
+  }
+  python3 -I "$ROOT/dev/e2e/peer_gate.py" serve "$WAN_IP" "${PEER_LISTEN##*:}" "$PEER_RUN/wan-gate" >"$OUT/peer-wan-gate.log" 2>&1 &
+  wan_gate_pid=$!
+  wait_for 15 "routed peer gate listens" wan_gate_ready
+  PEER_WAN_BEP="$WAN_IP:$wan_port"
+fi
 # The peer's local discovery packet, written by the test binary from the pinned Syncthing's format.
 PEER_ANNOUNCED="tcp://$PEER_BEP $PHONE_RELAY"
 PEER_ANNOUNCEMENT="$OUT/announcement.bin"
@@ -296,8 +330,8 @@ ENGINE_ANNOUNCE_TO="$PEER_ANNOUNCEMENT" ENGINE_ANNOUNCE="$PEER_ID $PEER_ANNOUNCE
 log "peer: device $PEER_ID, listening on tcp://$PEER_BEP, folder '$FOLDER_LABEL' with ${#PEER_FILES[@]} files"
 
 export E2E_TIMEOUT_SCALE="${E2E_TIMEOUT_SCALE:-1}"
-export APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_ON_LINK PEER_ANNOUNCED PEER_ANNOUNCEMENT PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
-export BIND_IP HOST_IP PEER_RUN
+export APK SCREENS_APK GOJNI_RANGE GATE_PORT PEER_ID PEER_KEY PEER_GUI PEER_BEP PEER_ON_LINK PEER_ANNOUNCED PEER_ANNOUNCEMENT PEER_DIR OUT SCREENSHOTS PEER_FILE_COUNT
+export BIND_IP HOST_IP PEER_RUN PEER_WAN_BEP WAN_GATE_PORT
 E2E_PEER_NAMES="$(printf '%s\n' "${PEER_FILES[@]%:*}")"
 E2E_SIZES="${SIZES[*]}"
 export E2E_PEER_NAMES E2E_SIZES
@@ -308,6 +342,8 @@ else
 fi
 
 if [ "$SCREENSHOTS" = 1 ]; then
+  # The demo scenes of the player too, on the same emulator.
+  [ "$DEVICE_TOOL" != adb ] || bash "$ROOT/dev/screenshots.sh" --capture "$APK" "$OUT/screens" player player-bar
   for png in "$OUT"/screens/*.png; do
     convert "$png" -resize 540x960 -strip -colors 256 "PNG8:$ROOT/docs/design/screenshots/$(basename "$png")"
   done

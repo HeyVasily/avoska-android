@@ -34,6 +34,26 @@ class PhoneChangesTest {
     }
 
     @Test
+    fun theReasonAChangeWasNotSentSurvivesARestart() {
+        val s = store()
+        val entry = s.add(rename("a.mkv", "b.mkv")).getOrThrow()
+        val problem = ChangeProblem(ChangeProblem.Reason.NO_SPACE, neededBytes = 300, freeBytes = 100)
+        s.update(entry.id) { it.copy(failures = 1, problem = problem) }
+        assertEquals(problem, store().changes.value.single().problem)
+
+        // Release 0.8.0 counted failures without a reason; a later release may name one this one does not know.
+        val saved = file.readText()
+        for ((known, reason) in listOf("\"problem\"" to null, "\"no_space\"" to ChangeProblem.Reason.OTHER)) {
+            assertTrue(known in saved)
+            file.writeText(saved.replace(known, "\"unknown\""))
+            val old = store()
+            assertTrue(old.intact)
+            assertEquals(1, old.changes.value.single().failures)
+            assertEquals(reason, old.changes.value.single().problem?.reason)
+        }
+    }
+
+    @Test
     fun aFolderChangeSurvivesARestartAndGuardsEverythingInsideAtBothEnds() {
         val s = store()
         val entry = s.add(PhoneChange("", "media", PhoneChange.Kind.RENAME, from = "Trip", to = "Archive/Trip", directory = true,
@@ -101,21 +121,45 @@ class PhoneChangesTest {
     }
 
     @Test
+    fun aChangeTheQueueCouldNotReadAgainIsRefusedAndTheQueueStaysReadable() {
+        val s = store()
+        val good = s.add(rename("a.mkv", "b.mkv")).getOrThrow()
+        val bad = listOf(
+            rename("c.mkv", "c.mkv"),
+            rename("Trip", "Archive").copy(directory = true),
+            rename("d.mkv", "e.mkv").copy(files = listOf("x")),
+            PhoneChange("", "media", PhoneChange.Kind.DELETE, from = "f.mkv", to = "g.mkv"),
+            PhoneChange("", "media", PhoneChange.Kind.NEW, from = "h.mkv", to = "i.mkv"),
+        )
+        for (change in bad) {
+            assertEquals("$change", ChangeRefusal.INVALID_NAME, (s.add(change).exceptionOrNull() as? PhoneChanges.RefusedChange)?.refusal)
+            assertFalse("$change", s.replace(good.id, listOf(change)))
+            assertFalse("$change", s.update(good.id) { change.copy(id = it.id) })
+        }
+        val again = store()
+        assertTrue(again.intact)
+        assertEquals(listOf(good), again.changes.value)
+    }
+
+    @Test
     fun anAttemptSurvivesARestart() {
         val s = store()
         val entry = s.add(rename("a.mkv", "b.mkv")).getOrThrow()
         assertFalse(entry.attempted)
-        assertTrue(s.update(entry.id) { it.copy(attempted = true) })
+        assertTrue(s.update(entry.id) { it.copy(attempted = true, phoneIds = listOf("PHONE", "KEPT")) })
         assertTrue(store().get(entry.id)!!.attempted)
+        assertEquals(listOf("PHONE", "KEPT"), store().get(entry.id)!!.phoneIds)
     }
 
     @Test
     fun namesAComputerCannotCreateAreRefused() {
         for (bad in listOf("", "/a", "a/", "a//b", "../a", "a/./b", "con", "Com1.txt", "lpt9.mkv", "a.", "a ", "a?b", "a:b", "a\\b",
-            "a|b", "a\"b", "a<b", "a*b", "tab\there", "line\nbreak", ".stignore", ".stfolder/x", "d/.syncthing.x.tmp")) {
+            "a|b", "a\"b", "a<b", "a*b", "tab\there", "line\nbreak", ".stignore", ".stfolder/x", "d/.syncthing.x.tmp", "~syncthing~x", "d/~syncthing~x")) {
             assertEquals(bad, ChangeRefusal.INVALID_NAME, PhoneChanges.nameProblem(bad))
         }
-        for (good in listOf("a.mkv", "[1080p] x {1}.mkv", "dir/sub/a b.mkv", "Console.txt", "com10.txt", ".hidden")) {
+        for (good in listOf("a.mkv", "[1080p] x {1}.mkv", "dir/sub/a b.mkv", "Console.txt", "com10.txt", ".hidden",
+            // Syncthing announces the files of such a folder.
+            "~syncthing~d/x", ".syncthing.e/f/x")) {
             assertNull(good, PhoneChanges.nameProblem(good))
         }
         val refusal = (store().add(PhoneChange("", "media", PhoneChange.Kind.NEW, to = "a?.mkv")).exceptionOrNull() as PhoneChanges.RefusedChange).refusal
@@ -160,6 +204,22 @@ class PhoneChangesTest {
         assertFalse(s.remove(entry.id))
         assertTrue(s.outboxFile(entry.id).exists())
         assertEquals(listOf(entry), store().changes.value)
+    }
+
+    /** Release 0.8.0 queued the name as another app gave it, which Syncthing never announces. */
+    @Test
+    fun aDecomposedDestinationInAnOlderQueueIsComposed() {
+        val same = """{"id":"3","folder":"media","kind":"rename","from":"caf\u00e9.txt","to":"cafe\u0301.txt","size":1,"state":"queued"}"""
+        file.writeText("""{"version":1,"changes":[
+            {"id":"1","folder":"media","kind":"new","to":"cafe\u0301.mkv","size":1,"state":"queued","attempted":true},
+            {"id":"2","folder":"media","kind":"rename","from":"Trip","to":"E\u0301te\u0301","size":1,"state":"queued","directory":true,"files":["a.jpg"],"dirs":[]},
+            $same]}""")
+        val s = store()
+        assertTrue(s.intact)
+        assertEquals(listOf("caf\u00e9.mkv", "\u00c9t\u00e9"), s.changes.value.take(2).map { it.to })
+        assertEquals("\u00c9t\u00e9/a.jpg", s.changes.value[1].moves.single().second)
+        // Composed, a rename to its own name would be no change, and would make the queue unreadable.
+        assertEquals("cafe\u0301.txt", s.changes.value[2].to)
     }
 
     @Test

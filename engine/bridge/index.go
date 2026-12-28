@@ -12,22 +12,6 @@ import (
 	"github.com/syncthing/syncthing/lib/protocol"
 )
 
-// GlobalTree returns entries under prefix as a JSON array.
-// Use an empty prefix for the root and a depth of -1 for all descendants.
-func GlobalTree(folder, prefix string, depth int) (result string, err error) {
-	defer recoverTo(&err)
-	mu.Lock()
-	defer mu.Unlock()
-	if instance == nil {
-		return "", errStopped
-	}
-	tree, err := instance.app.Internals.GlobalTree(folder, prefix, depth, false)
-	if err != nil {
-		return "", err
-	}
-	return asJSON(tree)
-}
-
 // GlobalFiles returns one index entry per requested name, in input order.
 // Each lookup reflects the index the phone holds at the time of that lookup.
 func GlobalFiles(folder, namesJSON string) (result string, err error) {

@@ -15,8 +15,10 @@ from unittest.mock import Mock, call, patch
 
 from dev.e2e.device import CLOSE_DIALOGS, Device, Failure, PACKAGES, PROBE_STATE, REFUSED, WINDOWS, negate, waits
 from dev.e2e.run import (
-    FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, sync_published_with_reuse,
+    FOLDER, SERIES_FILES, Scenario, background_sync_restarted, background_transfer_finished, main, not_local,
+    sync_published_with_reuse,
 )
+from dev.e2e.screen import READ, START
 from dev.e2e.ui import UI
 from dev.e2e.vlc import CLIP, CLIP_PATH, Playback
 
@@ -91,6 +93,8 @@ WINDOW MANAGER WINDOWS (dumpsys window windows)
     mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION}
     mHasSurface=true isReadyForDisplay()=true
 """
+# The launcher's navigation bar window, recorded on API 36.
+NAVIGATION_BARS = Path(__file__).resolve().parents[1] / "testdata" / "navigation-bar"
 ACTIVITY = "dumpsys activity activities"
 EMPTY_ACTIVITIES = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\n"
 LIBRARY = "run-as app.avoska find files -path 'files/library/*' -type f"
@@ -151,6 +155,16 @@ class FakeDeviceTest(unittest.TestCase):
         for payload, expected in ((EMPTY_ACTIVITIES, ""), (EMPTY_ACTIVITIES + "Error dumping service", None)):
             with self.fake({ACTIVITY: [payload, 0, ""]}):
                 self.assertEqual(self.device.top_activity(), expected)
+
+    def test_a_navigation_bar_left_at_another_display_size_is_not_ready(self):
+        dumps = {path.stem: CLEAR_WINDOWS + path.read_text() for path in NAVIGATION_BARS.glob("*.txt")}
+        self.assertEqual(set(dumps), {"stale", "three-button", "gesture", "tablet"})
+        for name, dump in {**dumps, "no System UI": ATD_WINDOWS}.items():
+            with self.subTest(name), self.fake({WINDOWS: [dump, 0, ""]}):
+                ready, note = self.device.navigation_bar_ready()
+                self.assertIs(ready, name != "stale", note)
+        with self.fake({WINDOWS: [dumps["three-button"], 0, "cut"]}):
+            self.assertIsNone(self.device.navigation_bar_ready()[0])
 
     def test_startup_requires_a_booted_device_and_a_drawn_status_bar(self):
         for boot, dump, expected in (
@@ -421,10 +435,104 @@ class FakeDeviceTest(unittest.TestCase):
             self.assertTrue(ui.has("Notes.pdf"))
             self.assertFalse(ui.checked("Notes.pdf"))
             self.assertIsNone(ui.checked("Missing row"))
+            self.assertFalse(ui.all_checked("Notes.pdf"))
+            self.assertIsNone(ui.all_checked("Notes.pdf", "Missing row"))
         with self.fake({**commands, "cat /sdcard/ui.xml": [dump, 0, "cut"]}):
             self.assertIsNone(ui.has("Notes.pdf"))
         with self.fake({**commands, "cat /sdcard/ui.xml": [dump[:-6], 0, ""]}):
             self.assertIsNone(ui.has("Notes.pdf"))
+
+    def test_a_memory_map_unread_for_a_lost_connection_is_read_again(self):
+        scenario = self.scenario()
+        scenario.device.snapshot = {"pid": 41}
+        line = "7000-8000 r--p 00001000 fe:35 41 /data/app/app.avoska/base.apk"
+        with patch.dict(os.environ, {"GOJNI_RANGE": "4096:8192"}), \
+                patch.object(scenario.device, "app_read", side_effect=[None, line]) as app_read, \
+                patch.object(scenario.device, "completed", return_value=(0, b"41")):
+            scenario.verify_engine_mapping()
+        self.assertEqual(2, app_read.call_count)
+        self.assertEqual(line, (self.out / "maps.txt").read_text())
+
+    def test_unreadable_memory_mappings_say_why(self):
+        scenario = self.scenario()
+        scenario.waits.scale = 0.01
+        scenario.device.snapshot = {"pid": 41}
+        maps, pidof = "run-as app.avoska cat /proc/41/maps", "pidof app.avoska"
+        for answer, running, expected in (
+            (["", 1, "stderr"], ["41\n", 0, ""],
+             r"pid 41: command wrote to stderr \(truncated read\); incomplete device read, remote status 1; app processes now: 41$"),
+            (["", 1, ""], ["57\n", 0, ""], r"pid 41: remote status 1; app processes now: 57$"),
+            (["7f", 0, "cut"], ["", 1, ""], r"pid 41: incomplete device read; app processes now: none$"),
+            (["", 0, "transport"], ["41", 0, "cut"],
+             r"exit code 255; incomplete device read, remote status 0; app processes now: unknown: incomplete device read$"),
+        ):
+            with self.subTest(answer=answer), self.fake({maps: answer, pidof: running}):
+                with self.assertRaisesRegex(Failure, expected):
+                    scenario.verify_engine_mapping()
+        timeout = subprocess.TimeoutExpired("adb", 20, stderr=b"")
+        with patch.object(waits.subprocess, "run", side_effect=timeout), self.assertRaisesRegex(
+                Failure, r"timed out after 20 s; incomplete device read; app processes now: unknown: timed out"):
+            scenario.verify_engine_mapping()
+
+    def test_an_unread_screen_is_unknown_and_says_why(self):
+        scenario = self.scenario()
+        tree = '<hierarchy><node text="Notes.pdf" bounds="[10,10][50,30]" /></hierarchy>'
+        for answer, expected, reason in (
+            ([tree, 0, ""], True, ""), (["busy", 0, ""], None, "busy"), (["incomplete", 0, ""], None, "incomplete"),
+            (["no active window", 0, ""], None, "no active window"), (["", 0, ""], None, "empty answer"),
+            ([tree, 0, "cut"], None, "incomplete device read"), ([tree[:-6], 0, ""], None, "unreadable elements: ParseError"),
+            (["<hierarchy />", 0, ""], None, "unreadable elements: ValueError: no elements"),
+            (["nc: connect: Connection refused", 1, ""], None, "remote status 1"),
+        ):
+            with self.subTest(answer=answer), self.fake({WINDOWS: [CLEAR_WINDOWS, 0, ""], READ: answer}):
+                self.assertIs(negate(scenario.ui.has)("Missing"), expected)
+                seen, why = waits.explain(lambda: scenario.ui.has("Notes.pdf"))
+                self.assertIs(seen, expected)
+                self.assertTrue(why.startswith(reason) and bool(why) == bool(reason), why)
+
+    def test_the_device_restarts_the_reader_until_it_is_uninstalled(self):
+        starts, package = self.out / "starts", self.out / "package"
+        for name, body in (("pm", f"cat {package}"), ("am", f'echo "$*" >> {starts}'), ("log", ":"), ("sleep", ":")):
+            tool = self.out / name
+            tool.write_text(f"#!/bin/sh\n{body}\n")
+            tool.chmod(0o700)
+        self.assertEqual(subprocess.run(["sh", "-c", START], capture_output=True, timeout=10).returncode, 1)
+        package.write_text("package:/data/app/one/base.apk")
+        started = subprocess.run(["sh", "-c", START + " echo $!"], capture_output=True, text=True, timeout=10)
+        pid = int(started.stdout)
+        wait = waits.Waits(self.out / "waits.jsonl")
+        try:
+            wait.wait(10, "a second start", lambda: starts.exists() and len(starts.read_text().splitlines()) > 1)
+            # Another installation has a loop of its own.
+            package.write_text("package:/data/app/two/base.apk")
+            wait.wait(10, "the loop ends", lambda: not Path(f"/proc/{pid}").exists())
+        finally:
+            package.unlink()
+        self.assertIn("instrument -w app.avoska.e2e.screens/.ScreenReader", starts.read_text())
+
+    def test_the_reader_is_stopped_after_the_diagnostics_whatever_the_result(self):
+        for failure, expected in ((None, 0), (Failure("a step"), 1)):
+            scenario = Mock()
+            scenario.run.side_effect = failure
+            scenario.collect_diagnostics.side_effect = lambda success: success
+            with self.subTest(failure=failure), patch("dev.e2e.run.Scenario", return_value=scenario), \
+                    patch.dict(os.environ, {"OUT": str(self.out)}):
+                self.assertEqual(main(), expected)
+            calls = [name for name, _, _ in scenario.mock_calls if name != "log"]
+            self.assertEqual(calls, ["run", "collect_diagnostics", "screen.stop"])
+
+    def test_a_crash_of_the_reader_is_logged_and_does_not_fail_the_run(self):
+        scenario = self.scenario()
+        scenario.marker, scenario.log = "crash-interval-1", Mock()
+        entry = "1765000001.2  7  9 {}\n"
+        dump = entry.format("I AvoskaCrashCheck: crash-interval-1") + entry.format(
+            "E AndroidRuntime: Process: app.avoska.e2e.screens, PID: 7")
+        scenario.device.require = Mock(return_value=dump)
+        scenario.verify_crash_buffer()
+        self.assertIn("the screen reader crashed", scenario.log.call_args[0][0])
+        scenario.device.require.return_value = dump + entry.format("F DEBUG   : pid: 7  >>> app.avoska <<<")
+        with self.assertRaisesRegex(Failure, "crash buffer check failed"):
+            scenario.verify_crash_buffer()
 
     def test_probe_advances_only_on_complete_snapshots(self):
         uri = "content read --uri 'content://app.avoska.e2e/await?"
@@ -446,16 +554,14 @@ class FakeDeviceTest(unittest.TestCase):
     def test_network_pause_matches_the_reason_in_the_sync_bar(self):
         with patch.dict(os.environ, {"PEER_DIR": str(self.out), "PEER_ID": "peer"}):
             scenario = Scenario(self.out)
-        for reason, expected in (("Sync is set to Wi-Fi only", True),
-                                 ("No network connection", True), ("Device paused", False)):
+        for reason, expected in (("Waiting for Wi-Fi", True),
+                                 ("No network", True), ("Device paused", False)):
             xml = f"""<hierarchy>
               <node text="Sync paused" bounds="[10,10][50,30]" />
               <node text="{reason}" bounds="[10,40][100,70]" />
             </hierarchy>"""
             with self.subTest(reason=reason), self.fake({
-                WINDOWS: [CLEAR_WINDOWS, 0, ""],
-                "uiautomator dump /sdcard/ui.xml": ["UI hierarchy dumped to: /sdcard/ui.xml", 0, ""],
-                "cat /sdcard/ui.xml": [xml, 0, ""],
+                WINDOWS: [CLEAR_WINDOWS, 0, ""], READ: [xml, 0, ""],
             }):
                 self.assertIs(scenario.paused_for_network(), expected)
 
@@ -528,14 +634,20 @@ class FakeDeviceTest(unittest.TestCase):
                 self.assertIs(self.device.capture(target), True if raw == png else None)
                 self.assertEqual(target.exists(), raw == png)
 
+    def test_a_screenshot_waits_for_a_window_with_focus(self):
+        scenario = self.scenario()
+        with patch.object(scenario.device, "clear_focus", side_effect=["focus", None, "focus", "focus"]), \
+             patch.object(scenario.device, "adb", return_value=(0, sample_png())) as adb:
+            scenario.transfer_screenshot("deselect-done")
+        self.assertEqual(adb.call_count, 2)
+        self.assertTrue((self.out.parent / "screenshots" / "deselect-done.png").exists())
+
     def test_pairing_types_and_logs_the_verified_device_id(self):
         scenario = self.scenario()
         typed = []
 
         def read(command):
-            if command == "uiautomator dump /sdcard/ui.xml":
-                return "UI hierarchy dumped to: /sdcard/ui.xml"
-            self.assertEqual(command, "cat /sdcard/ui.xml")
+            self.assertEqual(command, READ)
             field_text = "".join(typed)
             return ('<hierarchy><node class="android.widget.EditText" focused="true" '
                     f'text="{field_text}" bounds="[0,0][100,30]" /></hierarchy>')
@@ -550,7 +662,7 @@ class FakeDeviceTest(unittest.TestCase):
             scenario.ui.type_device_id("ABCDEFG-HIJKLMN", scenario.waits.until)
 
         self.assertEqual(typed, ["ABCDEFGH", "IJKLMN"])
-        self.assertIn("typed the peer's device ID into the Add a device field (attempt 1)",
+        self.assertIn("typed the peer's device ID into the field (attempt 1)",
                       (self.out / "result.txt").read_text())
 
     def test_pairing_process_absence_requires_completed_pidof(self):
@@ -582,7 +694,8 @@ class FakeDeviceTest(unittest.TestCase):
         scenario.hold_transfer, scenario.pause_peer = Mock(), Mock()
         scenario.wait = lambda seconds, description, predicate, *args: self.assertIs(predicate(*args), True, description)
         scenario.cursor = lambda: {"job": {"ends": 1}, "downloads": {"published": 2}}
-        scenario.device.snapshot = {"job": {"ends": 2, "result": "Finished(files=0)"}, "downloads": {"published": 2}}
+        scenario.device.snapshot = {"job": {"ends": 2, "result": "Finished(files=0)"}, "downloads": {"published": 2},
+                                   "transfer": {"phase": "IDLE"}}
         scenario.device.probe_holds.side_effect = lambda predicate: predicate(scenario.device.snapshot)
         scenario.device.library_has.return_value = False
         scenario.ui.enabled.return_value = scenario.ui.has.return_value = True
@@ -614,6 +727,74 @@ class FakeDeviceTest(unittest.TestCase):
         scenario.ui.tap_switch.side_effect = toggle
         scenario.open_peer_gate = reconnect
         scenario.deselect_in_flight()
+
+    def test_mobile_data_case_runs_through_on_a_non_local_peer_and_restores_it(self):
+        scenario = self.scenario()
+        scenario.ui, scenario.device = Mock(), Mock()
+        scenario.peer_id = "peer"
+        waited = []
+
+        def wait(_, description, observer, *args):
+            waited.append(description)
+            observer(*args)
+
+        before = {"boot": "b", "job": {"starts": 1, "ends": 1}}
+        after = {"boot": "b", "transfer": {"phase": "IDLE"},
+                 "job": {"starts": 2, "ends": 2, "result": f"Finished(files={len(SERIES_FILES)})"}}
+
+        def probe(_, description, predicate):
+            waited.append(description)
+            self.assertTrue(predicate(after), description)
+
+        scenario.wait, scenario.wait_probe, scenario.cursor = wait, probe, lambda: before
+        scenario.expect = lambda description, predicate: self.assertTrue(predicate(after), description)
+        for name in ("set_levels", "automatic_sync", "set_peer_gate", "patch_phone_config", "set_static_peer_address",
+                     "peer_address_local", "transfer_screenshot", "check", "deselect_with_dialog", "removal_settled",
+                     "matches_peer_file", "peer_connected", "wifi_on", "metered_default"):
+            setattr(scenario, name, Mock())
+        env = {"E2E_SIZES": "4095 4096", "PEER_WAN_BEP": "192.0.2.7:4000", "PEER_ON_LINK": "1", "WAN_GATE_PORT": "9"}
+        with patch.dict(os.environ, env):
+            scenario.mobile_data_case()
+        for description in ("the phone's link to the peer is not local", "Sizes/4096.bin arrives over mobile data",
+                            "Download now asks before using mobile data", f"{SERIES_FILES[-1]} arrives over mobile data"):
+            self.assertIn(description, waited)
+        self.assertEqual(scenario.set_peer_gate.call_args_list,
+                         [call("open", port="9"), call("refuse"), call("refuse", port="9"), call("open")])
+        scenario.patch_phone_config.assert_called_with("/rest/config/devices/peer", "addresses", ["tcp://192.0.2.7:4000"])
+        scenario.set_static_peer_address.assert_called_once_with()
+        scenario.set_levels.assert_called_with("WIFI", "WIFI")
+
+        # A routed peer loses the links made over mobile data once the phone is back on Wi-Fi alone.
+        steps = Mock()
+        scenario.device.shell, scenario.set_peer_gate, scenario.metered_default = steps.shell, steps.gate, steps.metered
+        steps.metered.return_value = False
+        with patch.dict(os.environ, env | {"PEER_ON_LINK": "0"}):
+            scenario.mobile_data_case()
+        self.assertEqual(steps.mock_calls[-4:], [
+            call.shell("svc", "wifi", "enable"), call.shell("svc", "data", "disable"),
+            call.metered(), call.gate("disconnect"),
+        ])
+
+    def test_a_routed_peer_loses_its_old_links_once_its_address_is_not_local(self):
+        scenario = self.scenario()
+        scenario.peer_id = "peer"
+        steps = Mock()
+        scenario.wait = lambda _, description, observer, *args: observer(*args)
+        scenario.patch_phone_config, scenario.set_peer_gate = steps.patch, steps.gate
+        with patch.dict(os.environ, {"PEER_WAN_BEP": "192.0.2.7:4000", "PEER_ON_LINK": "0"}):
+            scenario.peer_not_local()
+        self.assertEqual(steps.mock_calls, [
+            call.patch("/rest/config/options", "alwaysLocalNets", []),
+            call.gate("disconnect"),
+            call.patch("/rest/config/devices/peer", "addresses", ["tcp://192.0.2.7:4000"]),
+        ])
+
+    def test_a_link_counts_as_not_local_only_when_no_link_is(self):
+        local = {"isLocal": True, "type": "tcp-client"}
+        routed = {"isLocal": False, "type": "tcp-client"}
+        self.assertTrue(not_local({"connected": True, "primary": routed, "secondary": []}))
+        self.assertFalse(not_local({"connected": True, "primary": routed, "secondary": [local]}))
+        self.assertFalse(not_local({"connected": False, "primary": routed}))
 
     def test_timeout_keeps_the_peer_connected_and_checks_the_callback_result(self):
         scenario = self.scenario()

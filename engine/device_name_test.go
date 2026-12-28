@@ -45,3 +45,56 @@ func TestPendingDeviceAdvertisesPhoneName(t *testing.T) {
 		})
 	}
 }
+
+// The app renames a computer by its name in the phone's config. The computer
+// says its own name at every connection, which fills only an empty one.
+func TestUserNameForAComputerSurvivesReconnectAndRestart(t *testing.T) {
+	phone := newNode(t, "phone")
+	computer := newNode(t, "computer")
+	phoneConfig := phone.baseConfig(computer)
+	peer, _, _ := phoneConfig.Device(computer.id)
+	peer.Name = ""
+	phoneConfig.SetDevice(peer)
+	phone.writeConfig(phoneConfig)
+	cfg := computer.baseConfig(phone)
+	own, _, _ := cfg.Device(computer.id)
+	own.Name = "Office PC"
+	cfg.SetDevice(own)
+	computer.writeConfig(cfg)
+	computer.startSubprocess()
+
+	start := func() {
+		t.Helper()
+		if err := bridge.Start(phone.home, phone.bridgeNetwork(), "Phone"); err != nil {
+			t.Fatal(err)
+		}
+		phone.usingBridge = true
+		phone.apiAddr, phone.apiKey = bridge.APIAddress(), bridge.APIKey()
+		waitFor(t, waitTimeout, "the computer to connect", func() bool { return phone.connectedTo(computer) })
+	}
+	path := "/rest/config/devices/" + computer.id.String()
+	name := func() string {
+		var device struct{ Name string }
+		phone.get(path, &device)
+		return device.Name
+	}
+	rename := func(to string) {
+		t.Helper()
+		if err := phone.do("PATCH", path, map[string]string{"name": to}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	start()
+	waitFor(t, waitTimeout, "the computer's own name", func() bool { return name() == "Office PC" })
+	rename("Attic server")
+	phone.stop()
+	start()
+	if got := name(); got != "Attic server" {
+		t.Fatalf("after a restart the name is %q", got)
+	}
+	rename("")
+	phone.stop()
+	start()
+	waitFor(t, waitTimeout, "the computer's own name again", func() bool { return name() == "Office PC" })
+}

@@ -1,10 +1,11 @@
 package app.avoska.probe
 
 import app.avoska.AppSettings
-import app.avoska.SyncNetwork
 import app.avoska.engine.DemoData
 import app.avoska.engine.DemoSyncEngine
 import app.avoska.engine.FileRef
+import app.avoska.engine.NetworkLevel
+import app.avoska.engine.SyncLevels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -53,20 +54,13 @@ class EngineCommandsTest {
     }
 
     @Test
-    fun syncFollowsTheSyncNetworkSetting() = runBlocking {
-        settings.setSyncNetwork(SyncNetwork.OFF)
-        val result = commands.run("sync", emptyMap())
-        assertFalse(result.ok)
-        assertEquals("the sync network setting is Off", result.detail)
-        assertNull(engine.status.value.sync)
-    }
-
-    @Test
-    fun syncNetworkSetsTheSetting() = runBlocking {
-        assertEquals(EngineCommands.Result(true), commands.run("syncNetwork", mapOf("network" to "ANY")))
-        assertEquals(SyncNetwork.ANY, settings.preferences.value.syncNetwork)
-        assertFalse(commands.run("syncNetwork", mapOf("network" to "CABLE")).ok)
-        assertEquals(SyncNetwork.ANY, settings.preferences.value.syncNetwork)
+    fun syncLevelsSetsBothLevelsButNeverLargeWiderThanChanges() = runBlocking {
+        val everywhere = mapOf("changes" to "EVERYWHERE", "large" to "EVERYWHERE")
+        assertEquals(EngineCommands.Result(true), commands.run("syncLevels", everywhere))
+        assertEquals(SyncLevels(NetworkLevel.EVERYWHERE, NetworkLevel.EVERYWHERE), settings.preferences.value.levels)
+        assertFalse(commands.run("syncLevels", mapOf("changes" to "CABLE", "large" to "WIFI")).ok)
+        assertFalse(commands.run("syncLevels", mapOf("changes" to "WIFI", "large" to "EVERYWHERE")).ok)
+        assertEquals(SyncLevels(NetworkLevel.EVERYWHERE, NetworkLevel.EVERYWHERE), settings.preferences.value.levels)
     }
 
     @Test

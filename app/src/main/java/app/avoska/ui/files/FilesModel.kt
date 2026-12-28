@@ -1,5 +1,6 @@
 package app.avoska.ui.files
 
+import app.avoska.Sort
 import app.avoska.SortOrder
 import app.avoska.engine.CopyProgress
 import app.avoska.engine.Entry
@@ -13,7 +14,7 @@ import app.avoska.open.MimeTypes
 
 enum class FilesTab { ALL, ON_DEVICE }
 
-enum class MenuAction { DOWNLOAD_NOW, OPEN, OPEN_WITH, SAVE_TO_DOWNLOADS, RENAME, MOVE, DELETE, CANCEL_CHANGE, DETAILS }
+enum class MenuAction { DOWNLOAD_NOW, OPEN, OPEN_WITH, SHARE, SAVE_TO_DOWNLOADS, RENAME, MOVE, DELETE, CANCEL_CHANGE, DETAILS }
 
 /** What a change from the phone does, as the user sees it: a new name in another directory is a move. */
 enum class ChangeKind { ADD, DELETE, RENAME, MOVE }
@@ -27,9 +28,15 @@ val PhoneChange.shownKind: ChangeKind
             else ChangeKind.MOVE
     }
 
+/** Its last attempt failed and no computer has it. */
+internal val PhoneChange.notSent: Boolean get() = state == PhoneChange.State.QUEUED && failures > 0
+
 /** A change from the phone not yet confirmed; [copy] while an added file is copied in, or after its copy failed. */
 data class PendingChangeRow(val change: PhoneChange, val copy: CopyProgress?) {
     val failed: Boolean get() = copy?.failed == true
+
+    /** Its last attempt failed: the next Sync tries again. */
+    val notSent: Boolean get() = copy == null && change.notSent
 
     /** Cancel, or Dismiss for a failed copy; nothing once a computer has the change. */
     val cancellable: Boolean get() = failed || change.state != PhoneChange.State.CONFIRMED
@@ -37,25 +44,27 @@ data class PendingChangeRow(val change: PhoneChange, val copy: CopyProgress?) {
 
 /**
  * Every change no computer has confirmed, with its copy: failed copies first, which have left
- * the queue and stay until dismissed, then the queue in the order it is sent.
+ * the queue and stay until dismissed, then changes that were not sent, then the queue in the order
+ * it is sent.
  */
 fun pendingChangeRows(queue: List<PhoneChange>, copies: Map<String, CopyProgress>): List<PendingChangeRow> {
     val queued = queue.mapTo(mutableSetOf()) { it.id }
     val failed = copies.filter { (id, copy) -> copy.failed && id !in queued }
         .map { (id, copy) -> PendingChangeRow(PhoneChange(id, copy.folderId, PhoneChange.Kind.NEW, to = copy.path), copy) }
-    return failed + queue.map { PendingChangeRow(it, copies[it.id]) }
+    return failed + queue.map { PendingChangeRow(it, copies[it.id]) }.sortedByDescending { it.notSent }
 }
 
 /** How many changes are in each state, for the one line of the strip of changes. */
-data class ChangesSummary(val failedCopies: Int = 0, val copying: Int = 0, val sent: Int = 0, val waiting: Int = 0) {
-    val count: Int get() = failedCopies + copying + sent + waiting
+data class ChangesSummary(val failedCopies: Int = 0, val copying: Int = 0, val sent: Int = 0, val waiting: Int = 0, val notSent: Int = 0) {
+    val count: Int get() = failedCopies + notSent + copying + sent + waiting
 }
 
 internal fun changesSummary(rows: List<PendingChangeRow>): ChangesSummary = ChangesSummary(
     failedCopies = rows.count { it.failed },
     copying = rows.count { !it.failed && (it.copy != null || it.change.state == PhoneChange.State.COPYING) },
     sent = rows.count { it.copy == null && it.change.state == PhoneChange.State.CONFIRMED },
-    waiting = rows.count { it.copy == null && it.change.state == PhoneChange.State.QUEUED },
+    waiting = rows.count { it.copy == null && it.change.state == PhoneChange.State.QUEUED && !it.notSent },
+    notSent = rows.count { it.notSent },
 )
 
 /**
@@ -135,6 +144,7 @@ data class FileRow(
             if (onDevice && !entry.isFolder) {
                 add(MenuAction.OPEN)
                 add(MenuAction.OPEN_WITH)
+                add(MenuAction.SHARE)
                 add(MenuAction.SAVE_TO_DOWNLOADS)
             }
             if (entry.state != EntryState.OnDevice && entry.state !is EntryState.Downloading) add(MenuAction.DOWNLOAD_NOW)
@@ -152,15 +162,21 @@ data class FileRow(
         }
 }
 
-/** Folders first, then by the chosen order: name A to Z, size largest first, date newest first. */
-fun sortRows(rows: List<FileRow>, order: SortOrder): List<FileRow> {
+/** Folders first in both directions, then by [sort]. */
+fun sortRows(rows: List<FileRow>, sort: Sort): List<FileRow> {
     val byName = compareBy<FileRow, String>(String.CASE_INSENSITIVE_ORDER) { it.entry.name }
-    val byOrder: Comparator<FileRow> = when (order) {
+    val bySort = sort.comparator(byName, { it.entry.sizeBytes }, { it.entry.modifiedMillis })
+    return rows.sortedWith(compareByDescending<FileRow> { it.entry.isFolder }.then(bySort))
+}
+
+/** Equal sizes and dates go by name A to Z in both directions. */
+private fun <T> Sort.comparator(byName: Comparator<T>, size: (T) -> Long, date: (T) -> Long): Comparator<T> {
+    val byOrder = when (order) {
         SortOrder.NAME -> byName
-        SortOrder.SIZE -> compareByDescending<FileRow> { it.entry.sizeBytes }.then(byName)
-        SortOrder.DATE -> compareByDescending<FileRow> { it.entry.modifiedMillis }.then(byName)
+        SortOrder.SIZE -> compareBy(size)
+        SortOrder.DATE -> compareBy(date)
     }
-    return rows.sortedWith(compareByDescending<FileRow> { it.entry.isFolder }.then(byOrder))
+    return (if (ascending) byOrder else byOrder.reversed()).then(byName)
 }
 
 /** A row's full size, with a selected subtotal for partly selected folders. */
@@ -185,18 +201,12 @@ data class OnDeviceGroup(val path: String, val rows: List<FileRow>) {
 
 /**
  * Sorted On device rows grouped by parent folder, rows keeping their order. Groups follow the same
- * order: path A to Z with the root first, the most bytes on the device first, or the newest file first.
+ * [sort]: by path with the root before the folders in it, by the bytes on the device, or by the newest file.
  */
-fun groupOnDevice(rows: List<FileRow>, order: SortOrder): List<OnDeviceGroup> {
+fun groupOnDevice(rows: List<FileRow>, sort: Sort): List<OnDeviceGroup> {
     val groups = rows.groupBy { it.entry.ref.parent }.map { (path, inGroup) -> OnDeviceGroup(path, inGroup) }
     val byPath = compareBy<OnDeviceGroup, String>(String.CASE_INSENSITIVE_ORDER) { it.path }
-    return groups.sortedWith(
-        when (order) {
-            SortOrder.NAME -> byPath
-            SortOrder.SIZE -> compareByDescending<OnDeviceGroup> { it.localBytes }.then(byPath)
-            SortOrder.DATE -> compareByDescending<OnDeviceGroup> { g -> g.rows.maxOf { it.entry.modifiedMillis } }.then(byPath)
-        },
-    )
+    return groups.sortedWith(sort.comparator(byPath, { it.localBytes }, { g -> g.rows.maxOf { it.entry.modifiedMillis } }))
 }
 
 /** A group's heading: "Series / Season 1" inside the shared folder, its [folderLabel] for the root. */

@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import app.avoska.transfer.RequestNotifications
 import app.avoska.transfer.TransferIntents
 import app.avoska.transfer.TransferNotifications
 import app.avoska.ui.AppNavigation
@@ -24,11 +25,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        if (savedInstanceState != null) TransferIntents.discardResume(intent)
+        if (savedInstanceState != null) {
+            TransferIntents.discardResume(intent)
+            RequestNotifications.takeOpen(this, intent)
+        }
         container = (application as AvoskaApp).container(demo = DebugHooks.wantsDemo(intent))
         val debugStack = if (savedInstanceState == null) DebugHooks.startStack(container, intent) else null
         val status = container.engine.status.value
-        val start = debugStack?.let { reconcileStack(it, status) } ?: startStack(status)
+        val setup = container.settings.preferences.value.setup
+        val start = debugStack?.let { reconcileStack(it, status, setup) } ?: startStack(status, setup)
         setContent {
             AvoskaTheme {
                 AppNavigation(container, startStack = start, onExit = ::finish)
@@ -40,6 +45,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         container.visibleActivities++
         TransferNotifications(this).clearBackgroundCompletions()
+        RequestNotifications(this).clear()
     }
 
     override fun onStop() {
@@ -50,7 +56,7 @@ class MainActivity : ComponentActivity() {
     override fun onPostResume() {
         super.onPostResume()
         container.requestNotificationPermission = ::askNotifications
-        resumeTransfer(intent)
+        follow(intent)
     }
 
     override fun onPause() {
@@ -61,10 +67,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) resumeTransfer(intent)
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) follow(intent)
     }
 
-    private fun resumeTransfer(intent: Intent) {
+    /** What a tap on a notification asks for. */
+    private fun follow(intent: Intent) {
+        if (RequestNotifications.takeOpen(this, intent)) container.requestsTapped()
         val request = TransferIntents.takeResume(this, intent) ?: return
         container.transfers?.request(request)
     }

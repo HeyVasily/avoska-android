@@ -82,6 +82,18 @@ class DiagnosticLogTest {
     }
 
     @Test
+    fun theNoticeIsForViewLogAloneWhichLeavesOutWhatOnlyTheReportExplains() = runTest {
+        val notice = LogNotice(LogNotice.Kind.LEFT_FOR_LATER, folder = "folder-id")
+        DiagnosticLog.info("Automatic sync set a folder aside", notice)
+        DiagnosticLog.info("Peer links: 1", LogNotice.REPORT_ONLY)
+        val events = Diagnostics.recentEvents(empty, Preferences())
+        assertEquals(listOf("Automatic sync set a folder aside" to notice), events.map { it.message to it.notice })
+        val report = DiagnosticText.logs(DiagnosticLog.events(), Instant.ofEpochMilli(now - 1_000))
+        assertEquals(listOf("Automatic sync set a folder aside", "Peer links: 1"), report.trimEnd().lines().map { it.substringAfter("${DiagnosticLog.TAG}: ") })
+        assertFalse("folder-id" in report)
+    }
+
+    @Test
     fun whatEndsAWorkerIsOnDiskWhenItReturnsUnlessItReplacedItself() = runTest {
         fun last() = File(folder.root, "events.log").readLines().last().substringAfterLast('\t')
         runCatching { DiagnosticLog.worker("automatic sync") { throw IOException("/private/path") } }

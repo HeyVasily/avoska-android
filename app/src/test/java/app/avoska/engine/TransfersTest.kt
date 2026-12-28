@@ -1,8 +1,8 @@
 package app.avoska.engine
 
 import app.avoska.diagnostics.DiagnosticLog
+import app.avoska.diagnostics.LogNotice
 import app.avoska.transfer.NetworkState
-import app.avoska.transfer.SyncJobService
 import app.avoska.transfer.UPDATE_BUDGET_MILLIS
 import app.avoska.transfer.UpdateRun
 import app.avoska.transfer.UpdateTier
@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -44,6 +45,23 @@ class TransfersTest {
         assertEquals(listOf(SYNC), f.backend.finished)
         assertEquals(0, f.backend.holds)
         assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
+    }
+
+    /** A kill can come at any time, and the whole catalogue is too large to write each second. */
+    @Test
+    fun finishedFilesAreSavedEachSecondAndTheCatalogueOnceAtTheEnd() = runTest {
+        val refs = (0..<20).map { FileRef("first", "file $it") }
+        val f = fixture(*refs.toTypedArray())
+        for (done in 1..refs.size) {
+            f.backend.terminal += TransferProgress(if (done == refs.size) "completed" else "running", files = refs.mapIndexed { n, ref ->
+                TransferFileProgress(ref.path, 10, 10, n < done, "hash", "time", "version")
+            })
+        }
+        f.transfers.request(SYNC)
+        assertEquals(TransferResult.Finished(20), f.transfers.run(SYNC))
+        assertEquals(refs.toSet(), f.backend.catalogue)
+        assertEquals((1..20).toList(), f.backend.saves)
+        assertEquals(1, f.backend.cleanup.count { it == "flush" })
     }
 
     @Test
@@ -74,6 +92,34 @@ class TransfersTest {
         f.transfers.appOpened()
         f.offer()
         assertEquals(1, f.host.updates)
+    }
+
+    @Test
+    fun aOneTimePermissionOutlastsPauseAndResumeAndEndsWithItsSync() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val allowance = OneTimeAllowance(SyncLevels())
+        val follow = launch { f.transfers.state.collect(allowance::transfer) }
+        val mobile = NetworkState(metered = true, roaming = false, key = "mobile")
+        allowance.allow(setOf(TransferClass.LARGE), mobile.key)
+        runCurrent()
+        f.transfers.request(SYNC)
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        f.transfers.pause()
+        sync.await()
+        runCurrent()
+        assertEquals(setOf(TransferClass.LARGE), allowance.override(SyncKind.SYNC, mobile)?.classes)
+
+        assertTrue(f.transfers.resume())
+        val resumed = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(setOf(TransferClass.LARGE), allowance.override(SyncKind.SYNC, mobile)?.classes)
+        f.transfers.stop()
+        resumed.await()
+        runCurrent()
+        assertEquals(null, allowance.override(SyncKind.SYNC, mobile))
+        follow.cancel()
     }
 
     @Test
@@ -183,26 +229,21 @@ class TransfersTest {
     }
 
     @Test
-    fun queuedConnectivityStopKeepsRetryAfterTheRunFinishesUnlessTheUserCancelled() = runTest {
-        val commands = listOf<((Transfers) -> Unit)?>(null, { it.pause() }, { it.stop() })
-        for (command in commands) {
-            val f = fixture(ONE)
-            f.backend.allowCompletion = false
-            assertTrue(f.transfers.request(SYNC))
-            val job = SyncJobService.RunningJob(SYNC, f.transfers, "WIFI", discovery = null)
-            val sync = async { f.transfers.run(SYNC) }
-            runCurrent()
-
-            f.backend.networkAllowed = false
-            f.transfers.wake()
-            assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
-            command?.invoke(f.transfers)
-
-            // The run has settled, and Android handles the stop before the queued finish reply.
-            assertFalse(job.connectivityStoppedAfterFinish(SYNC, "ANY"))
-            assertEquals(command == null, job.connectivityStoppedAfterFinish(SYNC, "WIFI"))
-            assertEquals(command == null, f.host.hasScheduledSync())
-        }
+    fun aSyncWhoseJobEndedAfterANetworkPauseNoLongerWaits() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        assertTrue(f.transfers.request(SYNC))
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        f.backend.networkAllowed = false
+        f.transfers.wake()
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        f.transfers.syncEnded()
+        assertEquals(null, f.transfers.syncWaitingForNetwork.value)
+        assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
+        // The bar's next Download now, allowed once on this network, starts it again.
+        f.backend.networkAllowed = true
+        assertTrue(f.transfers.request(SYNC))
     }
 
     @Test
@@ -251,6 +292,27 @@ class TransfersTest {
         assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
         // A finished Sync gets no replacement job, so Android does not run it again.
         assertFalse(f.transfers.syncWaiting())
+    }
+
+    @Test
+    fun aNetworkPauseSaysWhetherAPassHadBegun() = runTest {
+        val before = fixture(ONE)
+        before.transfers.submit(SYNC)
+        before.backend.networkAllowed = false
+        var noPass = false
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), before.transfers.run(SYNC, noPass = { noPass = true }))
+        assertTrue(noPass)
+
+        val during = fixture(ONE)
+        during.backend.allowCompletion = false
+        during.transfers.submit(SYNC)
+        noPass = false
+        val sync = async { during.transfers.run(SYNC, noPass = { noPass = true }) }
+        runCurrent()
+        during.backend.networkAllowed = false
+        during.transfers.wake()
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), sync.await())
+        assertFalse(noPass)
     }
 
     @Test
@@ -963,6 +1025,39 @@ class TransfersTest {
     }
 
     @Test
+    fun anAutomaticRunTellsWhenItEndsWithoutAComputersList() = runTest {
+        val f = fixture(ONE)
+        var told = 0
+        suspend fun run(budget: Long? = null) = f.transfers.run(UPDATE, budgetMillis = budget, noList = { told++ })
+        // Refused: no computer connects.
+        f.backend.online = false
+        assertEquals(TransferResult.Unreachable, run())
+        assertEquals(1, told)
+        // Accepted without a list: known files still download.
+        f.backend.online = true
+        f.backend.indexes = false
+        f.backend.listed = false
+        assertEquals(TransferResult.Finished(1), run())
+        assertEquals(setOf(ONE), f.backend.catalogue)
+        assertEquals(2, told)
+        // A run that goes on or waits for its network has not ended without a list.
+        assertEquals(TransferResult.Continued(), run(budget = 60_000))
+        f.backend.networkAllowed = false
+        assertEquals(TransferResult.Paused(TransferPause.NETWORK), run())
+        f.backend.networkAllowed = true
+        // A list still arriving when the window ends counts.
+        f.backend.listed = true
+        assertEquals(TransferResult.Finished(0), run())
+        // So does one from the local pass when the internet pass finds no computer.
+        f.backend.indexes = true
+        f.backend.passes = listOf(Pass(SessionMode.LOCAL, ALL), Pass(SessionMode.INTERNET, ALL))
+        f.backend.stopsOnRelease = true
+        assertEquals(TransferResult.Unreachable, run())
+        assertEquals(listOf(SessionMode.LOCAL, SessionMode.INTERNET), f.backend.modes.takeLast(2))
+        assertEquals(2, told)
+    }
+
+    @Test
     fun automaticRunHandsOverAtItsBudgetKeepingItsPartsAndTheContinuationFinishes() = runTest {
         val f = fixture(ONE, TWO)
         // ONE completes; TWO then downloads until the budget ends the run.
@@ -1020,7 +1115,7 @@ class TransfersTest {
         val stalled = List(302) { FileRef("%036d".format(it), "file") }
         val g = fixture(*stalled.toTypedArray(), three)
         g.backend.withoutSource += stalled.map { it.folderId }
-        var run = UpdateRun(UpdateTier.PERIODIC, setAside = stalled.take(300).map { it.folderId }.toSet())
+        var run = UpdateRun(UpdateTier.CHARGE, setAside = stalled.take(300).map { it.folderId }.toSet())
         val results = List(2) {
             run = UpdateRun.of(run.tags)
             g.transfers.run(UPDATE, budgetMillis = UPDATE_BUDGET_MILLIS, setAside = run.setAside).also { result ->
@@ -1029,7 +1124,7 @@ class TransfersTest {
         }
         assertEquals(TransferResult.Finished(1), results.last())
         assertEquals(listOf(three), g.backend.fetched)
-        assertEquals(UpdateTier.PERIODIC, run.tier)
+        assertEquals(UpdateTier.CHARGE, run.tier)
     }
 
     @Test
@@ -1062,23 +1157,6 @@ class TransfersTest {
         tries = 0
         assertEquals(TransferResult.Unreachable, end())
         assertEquals(0, tries)
-    }
-
-    @Test
-    fun aChargingRunPausesOnceTheDefaultNetworkIsMeteredWhateverTheSettingAllows() = runTest {
-        val f = fixture(ONE)
-        f.backend.allowCompletion = false
-        var network = NetworkState(metered = false, roaming = false)
-        val charging = async { f.transfers.run(UPDATE, pause = { UpdateTier.PERIODIC.pause(network) }) }
-        runCurrent()
-        assertEquals(TransferPhase.RUNNING, f.transfers.state.value.phase)
-        network = NetworkState(metered = true, roaming = false)
-        f.transfers.wake()
-        assertEquals(TransferResult.Paused(TransferPause.NETWORK), charging.await())
-        assertEquals(0, f.backend.holds)
-        // A run on the sync network setting may work there.
-        f.backend.allowCompletion = true
-        assertEquals(TransferResult.Finished(1), f.transfers.run(UPDATE, pause = { UpdateTier.FALLBACK.pause(network) }))
     }
 
     @Test
@@ -1186,22 +1264,38 @@ class TransfersTest {
     }
 
     @Test
-    fun userJobWaitsFiveMinutesWithoutADevice() = runTest {
+    fun userJobWaitsTenMinutesWithoutADevice() = runTest {
+        for (request in listOf(SYNC, TransferRequest(SyncKind.SINGLE_DOWNLOAD, listOf(ONE)))) {
+            val f = fixture(ONE)
+            f.backend.online = false
+            val ready = CompletableDeferred<Unit>()
+            f.backend.ready = ready
+            val job = async { f.transfers.run(request) }
+            runCurrent()
+            assertEquals(true, f.transfers.state.value.status?.waitingForDevice)
+            advanceTimeBy(120_000)
+            ready.complete(Unit)
+            advanceTimeBy(479_999)
+            assertFalse(job.isCompleted)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(TransferResult.Failed(SyncFailure.CONNECTION_LOST), job.await())
+            assertEquals(0, f.backend.holds)
+        }
+    }
+
+    @Test
+    fun anAutomaticRunWaitsFiveMinutesForALostComputer() = runTest {
         val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val run = async { f.transfers.run(UPDATE, budgetMillis = UPDATE_BUDGET_MILLIS) }
+        runCurrent()
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
         f.backend.online = false
-        val ready = CompletableDeferred<Unit>()
-        f.backend.ready = ready
-        val job = async { f.transfers.run(SYNC) }
-        runCurrent()
-        assertEquals(true, f.transfers.state.value.status?.waitingForDevice)
-        advanceTimeBy(120_000)
-        ready.complete(Unit)
-        advanceTimeBy(179_999)
-        assertFalse(job.isCompleted)
-        advanceTimeBy(1)
-        runCurrent()
-        assertEquals(TransferResult.Failed(SyncFailure.CONNECTION_LOST), job.await())
-        assertEquals(0, f.backend.holds)
+        advanceTimeBy(Transfers.CONNECTION_TIMEOUT_MILLIS - 1_000)
+        assertFalse(run.isCompleted)
+        advanceTimeBy(3_000)
+        assertEquals(TransferResult.Failed(SyncFailure.CONNECTION_LOST), run.await())
     }
 
     @Test
@@ -1258,7 +1352,7 @@ class TransfersTest {
         f.host.accept = false
         assertFalse(f.transfers.request(SYNC))
         assertEquals(TransferPhase.IDLE, f.transfers.state.value.phase)
-        assertEquals(SyncFailure.OTHER, f.transfers.state.value.failure)
+        assertEquals(SyncFailure.REFUSED, f.transfers.state.value.failure)
 
         f.host.accept = true
         assertTrue(f.transfers.request(SYNC))
@@ -1645,7 +1739,7 @@ class TransfersTest {
                 assertTrue(sync.isCompleted)
                 assertEquals(TransferResult.Finished(0), sync.await())
             } else {
-                advanceTimeBy(299_999)
+                advanceTimeBy(599_999)
                 assertFalse(sync.isCompleted)
                 advanceTimeBy(1)
                 runCurrent()
@@ -1939,13 +2033,14 @@ class TransfersTest {
         f.backend.available = 1
         assertEquals(TransferResult.Failed(SyncFailure.OUT_OF_SPACE), f.transfers.run(UPDATE))
         f.backend.available = Long.MAX_VALUE
-        for (reason in listOf("peers-failed", "storage-error")) {
+        for ((reason, failure) in listOf("peers-failed" to SyncFailure.NOT_SENT, "storage-error" to SyncFailure.STORAGE)) {
             f.backend.terminal += TransferProgress("failed", reason, emptyList())
-            assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
+            assertEquals(TransferResult.Failed(failure), f.transfers.run(UPDATE))
+            assertEquals(failure, f.transfers.state.value.failure)
         }
         f.backend.indexRead = false
         f.backend.catalogue += ONE
-        assertEquals(TransferResult.Failed(SyncFailure.OTHER), f.transfers.run(UPDATE))
+        assertEquals(TransferResult.Failed(SyncFailure.LIST_UNREAD), f.transfers.run(UPDATE))
         assertTrue(f.transfers.request(SYNC))
         // WorkManager tries a deferred run again and again: one entry.
         repeat(2) { assertEquals(TransferResult.Busy, f.transfers.run(UPDATE)) }
@@ -1960,6 +2055,11 @@ class TransfersTest {
                 "Automatic sync not started: another transfer is running or waiting",
             ),
             DiagnosticLog.events().map { it.message }.filter { "failed" in it || "ended" in it || "not started" in it },
+        )
+        // View log names the folder; what interrupted its download is the failure that follows.
+        assertEquals(
+            listOf(LogNotice.Reason.NOT_SENT, LogNotice.Reason.STORAGE).map { LogNotice(LogNotice.Kind.FAILED, LogNotice.Subject.AUTOMATIC_SYNC, it, ONE.folderId) },
+            DiagnosticLog.events().mapNotNull { it.notice }.filter { it.folder != null },
         )
     }
 
@@ -2043,6 +2143,42 @@ class TransfersTest {
         assertEquals(listOf(listOf(ONE)), f.backend.starts)
     }
 
+    /** A run that a waiting deletion starts on low storage does not fill what is left. */
+    @Test
+    fun anAutomaticRunOnLowStorageSendsChangesAndDownloadsNothing() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.storageLow = true
+        f.backend.changes += change("a", ONE.folderId)
+        assertEquals(TransferResult.Finished(0), f.transfers.run(UPDATE))
+        assertEquals(listOf("a"), f.backend.changeStarts)
+        assertEquals(emptyList<List<FileRef>>(), f.backend.starts)
+        // The user's own Sync goes on until the storage is full.
+        assertEquals(TransferResult.Finished(2), f.transfers.run(SYNC))
+    }
+
+    @Test
+    fun anAutomaticRunStopsItsDownloadsOnceStorageIsLow() = runTest {
+        val f = fixture(ONE)
+        f.backend.allowCompletion = false
+        val run = async { f.transfers.run(UPDATE) }
+        while (f.backend.starts.isEmpty()) delay(10)
+        f.backend.storageLow = true
+        assertEquals(TransferResult.Finished(0), run.await())
+        assertEquals(emptyList<FileRef>(), f.backend.fetched)
+        assertTrue("its parts stay for the next run", "cancel" in f.backend.cleanup)
+    }
+
+    /** The bridge could not restore the folder after the change and stopped Syncthing: automatic runs give up as after any failure. */
+    @Test
+    fun aChangeThatStopsSyncthingCountsAsFailed() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += change("a", ONE.folderId)
+        f.backend.changeAnswer = { throw IOException("Syncthing is not running") }
+        repeat(Transfers.MAX_CHANGE_FAILURES + 2) { f.transfers.run(UPDATE) }
+        assertEquals(List(Transfers.MAX_CHANGE_FAILURES) { "a" }, f.backend.changeStarts)
+        assertEquals(Transfers.MAX_CHANGE_FAILURES, f.backend.changes.single().failures)
+    }
+
     @Test
     fun aFailedChangeHoldsBackOnlyItsFolderForTheRun() = runTest {
         val f = fixture(ONE, TWO)
@@ -2074,6 +2210,56 @@ class TransfersTest {
         advanceTimeBy(10_000)
         assertEquals(TransferResult.Finished(1), sync.await())
         assertEquals(listOf("job-a"), f.backend.changeCancels)
+        assertEquals(listOf("a" to "failed"), f.backend.changeEnds)
+        assertEquals(1, f.backend.changes.single().failures)
+    }
+
+    @Test
+    fun aChangeWaitsForALostComputerAsLongAsItsSyncAndThatIsNoFailure() = runTest {
+        for (returns in listOf(true, false)) {
+            val f = fixture(ONE)
+            f.backend.changes += change("a", ONE.folderId)
+            var state = "running"
+            f.backend.changeAnswer = { ChangeProgress(state, stage = "confirm") }
+            val sync = async { f.transfers.run(SYNC) }
+            // It waited for its confirmation a while before the computer went away.
+            advanceTimeBy(120_000)
+            f.backend.online = false
+            advanceTimeBy(Transfers.USER_CONNECTION_TIMEOUT_MILLIS - 5_000)
+            assertFalse(sync.isCompleted)
+            assertTrue(f.backend.changeCancels.isEmpty())
+            if (returns) {
+                f.backend.online = true
+                advanceTimeBy(2_000)
+                state = "applied"
+                assertEquals(TransferResult.Finished(1), sync.await())
+                assertEquals(listOf("a" to "applied"), f.backend.changeEnds)
+            } else {
+                assertEquals(TransferResult.Failed(SyncFailure.CONNECTION_LOST), sync.await())
+                assertEquals(listOf("a" to "cancelled"), f.backend.changeEnds)
+                assertEquals(0, f.backend.changes.single().failures)
+            }
+        }
+    }
+
+    @Test
+    fun aChangeGivesUpOnAComputerThatComesAndGoesAndNeverConfirms() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += change("a", ONE.folderId)
+        f.backend.changeAnswer = { ChangeProgress("running", stage = "confirm") }
+        val sync = async { f.transfers.run(SYNC) }
+        // Ten minutes with the computer connected, in turns of four with one away between them.
+        repeat(2) {
+            advanceTimeBy(240_000)
+            f.backend.online = false
+            advanceTimeBy(60_000)
+            f.backend.online = true
+        }
+        advanceTimeBy(110_000)
+        assertTrue("the time away does not count", f.backend.changeCancels.isEmpty())
+        advanceTimeBy(20_000)
+        assertEquals("the time before each absence does", listOf("job-a"), f.backend.changeCancels)
+        assertEquals(TransferResult.Finished(1), sync.await())
         assertEquals(listOf("a" to "failed"), f.backend.changeEnds)
         assertEquals(1, f.backend.changes.single().failures)
     }
@@ -2129,6 +2315,17 @@ class TransfersTest {
     }
 
     @Test
+    fun aChangeThatCanNeverBeSentDoesNotHoldUpItsFolder() = runTest {
+        val f = fixture(ONE)
+        f.backend.changes += listOf(change("a", ONE.folderId), change("b", ONE.folderId))
+        f.backend.unsendable = "a"
+        assertTrue(f.transfers.request(SYNC))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(listOf("a" to "failed", "b" to "applied"), f.backend.changeEnds)
+        assertEquals(listOf("a" to 1), f.backend.changes.map { it.id to it.failures })
+    }
+
+    @Test
     fun downloadNowAndASyncWaitingForItsNetworkSendNoChange() = runTest {
         val f = fixture(ONE, TWO)
         f.backend.changes += change("a", ONE.folderId)
@@ -2154,6 +2351,63 @@ class TransfersTest {
         assertTrue(f.transfers.request(SYNC))
         assertTrue(f.transfers.run(SYNC) is TransferResult.Finished)
         assertEquals(listOf("a"), f.backend.changeStarts)
+    }
+
+    @Test
+    fun aPassCarriesOnlyTheClassesItsNetworkAllowsAndALocalPassTakesTheRest() = runTest {
+        val f = fixture(ONE, TWO)
+        f.backend.largeBytes = 50
+        f.backend.sizes[TWO] = 100
+        f.backend.internet = CHANGES_ONLY
+        f.backend.passes = listOf(Pass(SessionMode.INTERNET, CHANGES_ONLY))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(setOf(ONE), f.backend.catalogue)
+        // Large files waiting for their network do not hold back the time of the last sync.
+        assertEquals(1, f.backend.syncs)
+
+        // A local computer: everything goes local first, then changes over the internet.
+        f.backend.passes = listOf(Pass(SessionMode.LOCAL, ALL), Pass(SessionMode.INTERNET, CHANGES_ONLY))
+        f.backend.modes.clear()
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(setOf(ONE, TWO), f.backend.catalogue)
+        assertEquals(listOf(SessionMode.LOCAL, SessionMode.INTERNET), f.backend.modes)
+        assertEquals(0, f.backend.holds)
+        // With every folder's list read in the local pass, the internet pass is left out.
+        f.backend.confirmed = true
+        f.backend.modes.clear()
+        assertEquals(TransferResult.Finished(0), f.transfers.run(UPDATE))
+        assertEquals(listOf(SessionMode.LOCAL), f.backend.modes)
+    }
+
+    @Test
+    fun aLargeFileThatLosesItsNetworkMidBatchIsCancelledAndTheRunEnds() = runTest {
+        val f = fixture(ONE)
+        f.backend.largeBytes = 5
+        f.backend.allowCompletion = false
+        val sync = async { f.transfers.run(SYNC) }
+        runCurrent()
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
+        f.backend.internet = CHANGES_ONLY
+        f.transfers.wake()
+        assertEquals(TransferResult.Finished(0), sync.await())
+        assertTrue("cancel" in f.backend.cleanup)
+        assertEquals(listOf(listOf(ONE)), f.backend.starts)
+    }
+
+    @Test
+    fun aNewLargeFileFromThePhoneWaitsForItsNetworkWhileOtherChangesGo() = runTest {
+        val f = fixture(ONE)
+        f.backend.largeBytes = 50
+        f.backend.internet = CHANGES_ONLY
+        val big = PhoneChange("big", ONE.folderId, PhoneChange.Kind.NEW, to = "film.mkv", size = 100)
+        f.backend.changes += listOf(big, change("gone", ONE.folderId))
+        assertEquals(TransferResult.Finished(1), f.transfers.run(SYNC))
+        assertEquals(listOf("gone"), f.backend.changeStarts)
+        assertEquals(listOf("big"), f.backend.changes.map { it.id })
+        // On a network for large files it goes.
+        f.backend.internet = ALL
+        f.transfers.run(SYNC)
+        assertEquals(listOf("gone", "big"), f.backend.changeStarts)
     }
 
     private fun TestScope.fixture(
@@ -2291,6 +2545,8 @@ class TransfersTest {
             else -> null
         }
         override fun freeBytes() = available
+        var storageLow = false
+        override fun mayDownload(request: TransferRequest) = request.kind != SyncKind.UPDATE || !storageLow
         override fun estimate(request: TransferRequest) = preview
         override fun connected() = online
         /** Folders whose computers are not connected while others are. */
@@ -2303,11 +2559,29 @@ class TransfersTest {
         /** Whether the connected computer's index exchange went quiet. */
         var indexes = true
         override fun indexesCurrent() = online && indexes
+        /** Whether the connected computer confirmed its list. */
+        var listed = true
+        override fun listConfirmed() = online && listed
         override fun alive() = running
         override fun select(ref: FileRef) { kept += ref }
         override fun isKept(ref: FileRef) = ref in kept
 
-        override suspend fun acquire(request: TransferRequest, taken: () -> Unit) {
+        /** The decision's passes and what an internet pass may carry; files over [largeBytes] are large. */
+        var passes = listOf(Pass(SessionMode.INTERNET, ALL))
+        var internet = ALL
+        var largeBytes = Long.MAX_VALUE
+        val sizes = mutableMapOf<FileRef, Long>()
+        var confirmed = false
+        val modes = mutableListOf<SessionMode>()
+        override fun passes(request: TransferRequest) =
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD) listOf(Pass(SessionMode.INTERNET, ALL)) else passes
+        override fun allowed(request: TransferRequest, mode: SessionMode) =
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD || mode == SessionMode.LOCAL) ALL else internet
+        override fun classOf(size: Long) = classOf(size, largeBytes)
+        override fun allConfirmed() = confirmed
+
+        override suspend fun acquire(request: TransferRequest, mode: SessionMode, taken: () -> Unit) {
+            modes += mode
             acquired += request.kind
             beforeHold?.await()
             holds++
@@ -2337,7 +2611,7 @@ class TransfersTest {
                     SyncKind.SYNC, SyncKind.UPDATE -> it in kept
                     SyncKind.SINGLE_DOWNLOAD -> it in request.refs
                 }
-            }.map { TransferFile(it, 10) }
+            }.map { TransferFile(it, sizes[it] ?: 10) }
             val read = TransferPlan(files, indexRead)
             onPlan?.invoke()
             planGate?.await()
@@ -2403,6 +2677,11 @@ class TransfersTest {
             discarded += folderId
         }
 
+        /** The files recorded at each save. */
+        val saves = mutableListOf<Int>()
+        override suspend fun saveCompleted() {
+            saves += catalogue.size
+        }
         override suspend fun flush() {
             cleanup += "flush"
         }
@@ -2429,7 +2708,11 @@ class TransfersTest {
 
         override fun pendingChanges() = changes.toList()
 
+        /** The change whose destination Syncthing never announces. */
+        var unsendable: String? = null
+
         override suspend fun startChange(change: PhoneChange): String {
+            if (change.id == unsendable) throw UnsendableChange()
             changeStarts += change.id
             return "job-${change.id}".also { jobs[it] = change }
         }
@@ -2467,6 +2750,8 @@ class TransfersTest {
         val TWO = FileRef("second", "two")
         val SYNC = TransferRequest(SyncKind.SYNC)
         val UPDATE = TransferRequest(SyncKind.UPDATE)
+        val ALL = TransferClass.entries.toSet()
+        val CHANGES_ONLY = setOf(TransferClass.CHANGES)
         const val MAX_PLANS = 1_000
     }
 }

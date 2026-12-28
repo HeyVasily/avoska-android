@@ -5,7 +5,11 @@ import android.content.Intent
 import app.avoska.engine.EngineTrace
 import app.avoska.ui.Screen
 import app.avoska.ui.files.FilesViewModel
+import app.avoska.ui.pairing.SEARCH_MILLIS
+import app.avoska.ui.pairing.SetupViewModel
+import app.avoska.ui.settings.BackupFlowViewModel
 import app.avoska.ui.settings.NetworkServersViewModel
+import app.avoska.ui.settings.ResetViewModel
 import app.avoska.ui.settings.SettingsViewModel
 import app.avoska.ui.share.ShareViewModel
 
@@ -15,6 +19,8 @@ object DebugHooks {
 
     /** Only real encryption counts for a backup. */
     internal const val fakeBackupEncryption = false
+
+    internal const val searchMillis = SEARCH_MILLIS
 
     @Suppress("UNUSED_PARAMETER")
     fun containerCreated(context: Context) = Unit
@@ -33,6 +39,13 @@ object DebugHooks {
 
     @Suppress("UNUSED_PARAMETER")
     fun onSettingsViewModel(viewModel: SettingsViewModel) = Unit
+
+    @Suppress("UNUSED_PARAMETER")
+    internal fun onSetupViewModel(viewModel: SetupViewModel) = Unit
+    fun onBackupFlowViewModel(viewModel: BackupFlowViewModel) = Unit
+
+    @Suppress("UNUSED_PARAMETER")
+    fun onResetViewModel(viewModel: ResetViewModel) = Unit
 
     @Suppress("UNUSED_PARAMETER")
     fun onFilesViewModel(viewModel: FilesViewModel) = Unit

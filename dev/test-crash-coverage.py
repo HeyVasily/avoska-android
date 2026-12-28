@@ -131,6 +131,25 @@ class CrashCoverageTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn(f"Process: {PKG}", out)
 
+    def test_every_form_of_the_process_name_counts(self):
+        for line in (f"E AndroidRuntime: Process: {PKG}:sync, PID: 7", f"F DEBUG   : Cmdline: {PKG}",
+                     f"F DEBUG   : pid: 7, tid: 9, name: Thread-2  >>> {PKG} <<<", f"F DEBUG   : pid: 7  >>> {PKG}:sync <<<",
+                     f"F libc    : Fatal signal 6 (SIGABRT), code -1 in tid 9 (Thread-2), pid 7 ({PKG})"):
+            with self.subTest(line=line):
+                status, out, _ = run(HEADER + MARK_LINE + f"1765000001.2  7  9 {line}\n")
+                self.assertEqual((status, out.count(PKG)), (1, 1))
+
+    def test_a_package_whose_name_only_starts_the_same_is_another_app(self):
+        other = f"{PKG}.e2e.screens"
+        dump = HEADER + MARK_LINE + (
+            f"1765000001.2  7  9 E AndroidRuntime: Process: {other}, PID: 7\n"
+            f"1765000001.2  7  9 E AndroidRuntime: \tat {other}.ScreenReader.onStart(ScreenReader.kt:38)\n"
+            f"1765000001.3  8  8 F DEBUG   : pid: 7, tid: 9, name: Instr  >>> {other} <<<\n")
+        self.assertEqual(run(dump)[:2], (0, ""))
+        status, out, _ = run(dump + CRASH)
+        self.assertEqual(status, 1)
+        self.assertIn(f"Process: {PKG}, PID", out)
+
     def test_crash_before_the_marker_belongs_to_an_earlier_interval(self):
         self.assertEqual(run(HEADER + CRASH + MARK_LINE)[0], 0)
 

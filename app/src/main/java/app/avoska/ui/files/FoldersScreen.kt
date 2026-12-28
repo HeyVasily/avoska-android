@@ -10,7 +10,10 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.ViewModel
@@ -21,20 +24,35 @@ import app.avoska.R
 import app.avoska.engine.Connection
 import app.avoska.engine.FolderOffer
 import app.avoska.engine.SyncEngine
+import app.avoska.engine.TransferClass
 import app.avoska.ui.common.folderAge
 import app.avoska.ui.common.folderAgeText
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
-import app.avoska.ui.pairing.OfferAcceptance
+import app.avoska.ui.pairing.notReady
+import app.avoska.ui.pairing.AcceptMemory
+import app.avoska.ui.pairing.offerPlan
 import app.avoska.ui.settings.SettingsRow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
 
-class FoldersViewModel(private val engine: SyncEngine, private val settings: AppSettings) : ViewModel() {
+data class OfferAcceptance(
+    val accepting: Boolean = false,
+    val failed: FolderOffer? = null,
+    val accepted: FolderOffer? = null,
+)
+
+class FoldersViewModel(
+    private val engine: SyncEngine,
+    private val settings: AppSettings,
+    /** The accepts of the setup of computers. */
+    val setupAccepts: StateFlow<AcceptMemory> = MutableStateFlow(AcceptMemory()),
+) : ViewModel() {
     val status = engine.status
     val preferences = settings.preferences
     private val attempt = MutableStateFlow(OfferAcceptance())
@@ -77,15 +95,49 @@ class FoldersViewModel(private val engine: SyncEngine, private val settings: App
 
     fun retryEngineStart() = engine.retryEngineStart()
 
+    /** The selection could not be read; the banner stays until a new one is confirmed and saved. */
+    val selectionLost: StateFlow<Boolean> = engine.selectionLost
+    fun confirmSelection() { viewModelScope.launch { engine.confirmSelection() } }
+
     /** Every folder's changes from the phone that no computer has confirmed, for the strip that opens them. */
     val changesSummary = pendingChangesSummary(engine, viewModelScope)
+
+    /** The unconfirmed changes from the phone; none while the queue cannot be read. */
+    val phoneChanges = engine.phoneChanges
     private val listRefresh = ListRefresh(engine, viewModelScope, folderId = null)
     val refreshing = listRefresh.refreshing
-    fun refresh() = listRefresh.start()
+    private val onceState = MutableStateFlow<OnceConfirm?>(null)
+    /** The question before something runs once on a network its levels do not allow. */
+    val once = onceState.asStateFlow()
+
+    /** Pull to refresh, as on a folder's files. */
+    fun refresh() {
+        val status = engine.status.value
+        refreshConfirm(status)?.let { onceState.value = it; return }
+        if (status.changesWait != null && status.network != null) engine.syncOnce(setOf(TransferClass.CHANGES))
+        listRefresh.start()
+    }
+
+    fun barAction() {
+        val confirm = (syncBar(engine.status.value) as? SyncBar.Idle)?.confirm
+        if (confirm != null) onceState.value = confirm else sync()
+    }
+
+    fun dismissOnce() { onceState.value = null }
+
+    fun confirmOnce() {
+        val confirm = onceState.value ?: return
+        onceState.value = null
+        engine.syncOnce(confirm.classes)
+        if (confirm.target == OnceTarget.Refresh) listRefresh.start()
+    }
     fun turnOffOffline() = settings.setOfflineMode(false)
     fun sync() { engine.startSync() }
     fun pause() { if (!engine.pauseSync()) notChanged.value = true }
     fun resume() { engine.resumeSync() }
+
+    /** The status sheet's Resume: a pause can outlast the sync it ended, which then starts again. */
+    fun resumeHeld() { if (!engine.resumeSync()) sync() }
     fun stop() { if (!engine.stopSync()) notChanged.value = true }
     fun syncNotChangedShown() { notChanged.value = false }
 }
@@ -97,6 +149,8 @@ fun FoldersScreen(
     onOpenSettings: () -> Unit,
     onSyncNetwork: () -> Unit,
     onAccepted: (FolderOffer) -> Unit,
+    /** Opens "Download large files on". */
+    onLargeNetwork: () -> Unit = onSyncNetwork,
     onFolderPassword: (String, String, Boolean) -> Unit,
     active: Boolean,
     notificationDenials: Flow<Unit> = emptyFlow(),
@@ -104,8 +158,16 @@ fun FoldersScreen(
     onOpenNetworkServers: () -> Unit,
     /** Opens the search of every shared folder. */
     onSearch: () -> Unit = {},
+    /** Computers that ask to connect, for the strip that opens the Pending changes screen. */
+    connectRequests: Int = 0,
     /** Opens the Pending changes screen from the strip of changes. */
     onOpenChanges: () -> Unit = {},
+    /** Opens Your computers from the Finish setup banner and the status sheet. */
+    onFinishSetup: () -> Unit = {},
+    /** Opens View log from the status sheet. */
+    onViewLog: () -> Unit = {},
+    /** Opens the files on the phone, the largest first. */
+    onStorage: () -> Unit = {},
 ) {
     val status by viewModel.status.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -132,34 +194,77 @@ fun FoldersScreen(
             }
         }
     }
+    val once by viewModel.once.collectAsStateWithLifecycle()
+    once?.let { confirm ->
+        OnceDialog(
+            confirm,
+            onChangeSetting = {
+                viewModel.dismissOnce()
+                if (TransferClass.CHANGES in confirm.classes) onSyncNetwork() else onLargeNetwork()
+            },
+            onDismiss = viewModel::dismissOnce,
+            onConfirm = viewModel::confirmOnce,
+        )
+    }
     LaunchedEffect(acceptance.accepted, active) {
         if (active && acceptance.accepted != null) viewModel.consumeAccepted()?.let(onAccepted)
     }
+    val phoneChanges by viewModel.phoneChanges.collectAsStateWithLifecycle()
+    val details = status.syncDetails(prefs, changes = phoneChanges)
+    var showStatus by rememberSaveable { mutableStateOf(false) }
+    if (showStatus) {
+        SyncStatusSheet(
+            details,
+            StatusActions(
+                onTurnOffOffline = viewModel::turnOffOffline,
+                onRetryStart = viewModel::retryEngineStart,
+                onNetworkServers = onOpenNetworkServers,
+                onChangesNetwork = onSyncNetwork,
+                onComputers = onFinishSetup,
+                onLookAgain = viewModel::refresh,
+                onFolderPassword = { folder, device -> onFolderPassword(folder, device, false) },
+                onResume = viewModel::resumeHeld,
+                onSync = viewModel::barAction,
+                onFreeSpace = onStorage,
+                onChanges = onOpenChanges,
+                onViewLog = onViewLog,
+                onSettings = onOpenSettings,
+            ),
+            status.folders.associate { it.id to it.label },
+            ageText = null,
+            onDismiss = { showStatus = false },
+        )
+    }
     Scaffold(
         topBar = {
-            FilesTopBar(
-                stringResource(R.string.app_name), status.connectionDetails(prefs), onBack, onOpenSettings,
-                viewModel::retryEngineStart, onOpenNetworkServers,
-            ) { SearchAction(onSearch) }
+            FilesTopBar(stringResource(R.string.app_name), details, onBack, onOpenSettings, onOpenStatus = { showStatus = true }) {
+                SearchAction(onSearch)
+            }
         },
         bottomBar = {
             SyncBottomBar(
-                syncBar(status, prefs), viewModel::sync, viewModel::pause, viewModel::resume, viewModel::stop,
-                onSyncNetwork,
+                syncBar(status), viewModel::barAction, viewModel::pause, viewModel::resume, viewModel::stop,
+                onSyncNetwork, details.reason, onOpenStatus = { showStatus = true },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+        val accepts by viewModel.setupAccepts.collectAsStateWithLifecycle()
         ListPullToRefresh(refreshing, viewModel::refresh, padding) { inner ->
             LazyColumn(Modifier.fillMaxSize(), contentPadding = inner) {
                 item(key = "/changes") {
                     val changes by viewModel.changesSummary.collectAsStateWithLifecycle()
-                    PendingChangesStrip(changes, onOpenChanges)
+                    PendingChangesStrip(changes, connectRequests, onOpenChanges)
                 }
                 if (status.connection == Connection.Disabled) item { OfflineBanner(viewModel::turnOffOffline) }
-                items(status.offerItems()) { offer ->
+                item {
+                    val selectionLost by viewModel.selectionLost.collectAsStateWithLifecycle()
+                    if (selectionLost) SelectionLostBanner(viewModel::confirmSelection)
+                }
+                item { FinishSetupBanner(status.notReady(prefs.setup).size, onFinishSetup) }
+                items(status.offerItems(status.offerPlan(prefs.setup, accepts).asked)) { offer ->
                     PendingFolderBanner(offer, viewModel::accept, viewModel::ignore, onFolderPassword)
                 }
                 items(status.folders, key = { it.id }) { folder ->

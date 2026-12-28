@@ -15,7 +15,7 @@ import app.avoska.R
 import app.avoska.engine.EngineStatus
 import app.avoska.engine.GoCrashLog
 import app.avoska.engine.SyncEngine
-import app.avoska.ui.pairing.peerState
+import app.avoska.ui.peerState
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -60,7 +60,7 @@ internal object Diagnostics {
             yield("Current screen: Settings > About")
             yield("Navigation stack: ${redactor.label(stack)}")
             yield("Connection: ${status.connection.javaClass.simpleName}, configuration: ${status.listSource}")
-            yield("Network: offline=${prefs.offlineMode}, metered=${metered ?: "unknown"}, sync=${prefs.syncNetwork}, block=${status.networkBlock ?: "none"}")
+            yield("Network: offline=${prefs.offlineMode}, metered=${metered ?: "unknown"}, changes=${prefs.levels.changes}, large=${prefs.levels.large}, large file bytes=${prefs.levels.largeBytes}, waits=${status.networkWaits.ifEmpty { "none" }}")
             yield("Discovery and relays: ${if (prefs.networkUnreadable) "unreadable" else servers.mode}, pending restart=${status.networkPending}")
             yield("Custom server counts: discovery=${servers.discovery.size}, relays=${servers.relays.size}, STUN=${servers.stun.size}")
             yield("Transfer: ${status.sync?.let { "${it.kind}, ${it.doneBytes}/${it.totalBytes} bytes, pause=${it.pauseReason}, waiting for device=${it.waitingForDevice}" } ?: "idle"}")
@@ -108,10 +108,14 @@ internal object Diagnostics {
         "App log unavailable.\n"
     }
 
-    /** What View log shows: sync, connection and pairing events, newest first, redacted as in the report. */
+    /**
+     * What View log shows: sync, connection and pairing events, newest first, redacted as in the
+     * report, without those that mean something only there.
+     */
     suspend fun recentEvents(status: EngineStatus, prefs: Preferences): List<DiagnosticEvent> = withContext(Dispatchers.Default) {
         val redactor = DiagnosticRedactor.forState(prefs.networkServers, status)
-        DiagnosticLog.events().asReversed().filter { it.tag == DiagnosticLog.TAG }
+        DiagnosticLog.events().asReversed()
+            .filter { it.tag == DiagnosticLog.TAG && it.notice?.kind != LogNotice.Kind.REPORT_ONLY }
             .mapNotNull { event -> redactor.event(event.message)?.let { event.copy(message = DiagnosticText.plain(it)) } }
     }
 

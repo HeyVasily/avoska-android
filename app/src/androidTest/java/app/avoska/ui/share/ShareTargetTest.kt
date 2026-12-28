@@ -19,10 +19,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.avoska.engine.CachedStatus
 import app.avoska.engine.Catalogue
+import app.avoska.engine.Decision
 import app.avoska.engine.IndexedFile
 import app.avoska.engine.PhoneChange
 import app.avoska.engine.PhoneChanges
-import app.avoska.engine.RemoteEntry
+import app.avoska.engine.RemoteIndex
 import app.avoska.engine.RestSyncEngine
 import app.avoska.engine.SelectionStore
 import app.avoska.engine.SharedFolder
@@ -111,7 +112,7 @@ class ShareTargetTest {
         cache.save(CachedStatus(PEER, emptyList(), listOf(SharedFolder(FOLDER, "Photos", 1, listOf(PEER)))))
         return RestSyncEngine(
             scope, NoProcess, File(root, "home"), File(root, "folders"), SelectionStore(File(root, "selection.json")),
-            cache, Catalogue(File(root, "catalogue.json"), File(root, "library")), MutableStateFlow(null),
+            cache, Catalogue(File(root, "catalogue.json"), File(root, "library")), MutableStateFlow(Decision.ANYWHERE),
             transferHost = object : TransferHost {
                 override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                 override fun enqueueUpdate() = Unit
@@ -131,7 +132,7 @@ class ShareTargetTest {
         override fun stop() = Unit
         override fun isRunning() = false
         override fun failure() = ""
-        override fun globalTree(folderId: String): List<RemoteEntry> = emptyList()
+        override fun readIndex(folderId: String, known: String?) = RemoteIndex("empty", emptyList()).takeUnless { it.revision == known }
         override fun globalFiles(folderId: String, names: List<String>): List<IndexedFile> = emptyList()
         override fun startDownload(folderId: String, names: List<String>, target: File): String = throw IOException("not here")
         override fun downloadProgress(id: String): TransferProgress = throw IOException("not here")

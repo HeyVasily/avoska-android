@@ -60,40 +60,50 @@ fun FileMenuSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        // Also picks light or dark system bars. The default is looked up by the container's value, which
+        // surfaceVariant shares, and so would be the grey onSurfaceVariant: light bars in the dark theme.
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Column(Modifier.padding(bottom = 16.dp)) {
-            MenuLine(
-                icon = rowIcon(row.entry),
-                title = row.entry.name,
-                hint = sizeText(row.entry) + stateSuffix(row.entry.state),
-                enabled = true,
-                onClick = null,
-            )
-            row.menuActions.forEach { action ->
-                when (action) {
-                    MenuAction.OPEN -> MenuLine(R.drawable.ic_play, stringResource(R.string.action_open)) { onAction(action) }
-                    MenuAction.OPEN_WITH -> MenuLine(R.drawable.ic_play, stringResource(R.string.action_open_with)) { onAction(action) }
-                    MenuAction.SAVE_TO_DOWNLOADS -> MenuLine(R.drawable.ic_save, stringResource(R.string.action_save_to_downloads)) { onAction(action) }
-                    MenuAction.DOWNLOAD_NOW -> MenuLine(
-                        icon = R.drawable.ic_down,
-                        title = stringResource(R.string.action_download_now),
-                        hint = stringResource(
-                            when {
-                                !canDownload -> R.string.action_download_unavailable_hint
-                                row.entry.state == EntryState.Outdated -> R.string.action_download_new_version_hint
-                                else -> R.string.action_download_now_hint
-                            },
-                        ),
-                        enabled = canDownload,
-                    ) { onAction(action) }
-                    MenuAction.RENAME -> MenuLine(R.drawable.ic_doc, stringResource(R.string.action_rename)) { onAction(action) }
-                    MenuAction.MOVE -> MenuLine(R.drawable.ic_folder, stringResource(R.string.action_move)) { onAction(action) }
-                    MenuAction.DELETE -> MenuLine(R.drawable.ic_trash, stringResource(R.string.action_delete)) { onAction(action) }
-                    MenuAction.CANCEL_CHANGE -> row.change?.let { change ->
-                        MenuLine(R.drawable.ic_close, stringResource(cancelLabel(change))) { onAction(action) }
-                    }
-                    MenuAction.DETAILS -> MenuLine(R.drawable.ic_info, stringResource(R.string.action_details)) { onAction(action) }
+        FileMenu(row, canDownload, onAction)
+    }
+}
+
+/** The menu's lines; they scroll where they do not all fit, as on a small screen with large text. */
+@Composable
+internal fun FileMenu(row: FileRow, canDownload: Boolean, onAction: (MenuAction) -> Unit) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+        MenuLine(
+            icon = rowIcon(row.entry),
+            title = row.entry.name,
+            hint = sizeText(row.entry) + stateSuffix(row.entry.state),
+            enabled = true,
+            onClick = null,
+        )
+        row.menuActions.forEach { action ->
+            when (action) {
+                MenuAction.OPEN -> MenuLine(R.drawable.ic_play, stringResource(R.string.action_open)) { onAction(action) }
+                MenuAction.OPEN_WITH -> MenuLine(R.drawable.ic_play, stringResource(R.string.action_open_with)) { onAction(action) }
+                MenuAction.SHARE -> MenuLine(R.drawable.ic_share, stringResource(R.string.action_share)) { onAction(action) }
+                MenuAction.SAVE_TO_DOWNLOADS -> MenuLine(R.drawable.ic_save, stringResource(R.string.action_save_to_downloads)) { onAction(action) }
+                MenuAction.DOWNLOAD_NOW -> MenuLine(
+                    icon = R.drawable.ic_down,
+                    title = stringResource(R.string.action_download_now),
+                    hint = stringResource(
+                        when {
+                            !canDownload -> R.string.action_download_unavailable_hint
+                            row.entry.state == EntryState.Outdated -> R.string.action_download_new_version_hint
+                            else -> R.string.action_download_now_hint
+                        },
+                    ),
+                    enabled = canDownload,
+                ) { onAction(action) }
+                MenuAction.RENAME -> MenuLine(R.drawable.ic_doc, stringResource(R.string.action_rename)) { onAction(action) }
+                MenuAction.MOVE -> MenuLine(R.drawable.ic_folder, stringResource(R.string.action_move)) { onAction(action) }
+                MenuAction.DELETE -> MenuLine(R.drawable.ic_trash, stringResource(R.string.action_delete)) { onAction(action) }
+                MenuAction.CANCEL_CHANGE -> row.change?.let { change ->
+                    MenuLine(R.drawable.ic_close, stringResource(cancelLabel(change))) { onAction(action) }
                 }
+                MenuAction.DETAILS -> MenuLine(R.drawable.ic_info, stringResource(R.string.action_details)) { onAction(action) }
             }
         }
     }

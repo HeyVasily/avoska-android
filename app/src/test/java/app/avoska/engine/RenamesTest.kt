@@ -3,6 +3,10 @@ package app.avoska.engine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.JsonObject
@@ -213,8 +217,10 @@ class RenamesTest {
         val catalogue = Catalogue(catalogueFile, library)
         private val engine = engine()
 
-        /** No removal runs any more, as if the process were busy with it. */
-        fun stopEngine() = scope.cancel()
+        /** No removal runs any more, as if the process were busy with it; work already in flight ends first. */
+        fun stopEngine() = runBlocking {
+            withTimeout(10_000) { checkNotNull(scope.coroutineContext[Job]).cancelAndJoin() }
+        }
 
         fun write(path: String, content: String) {
             index[path] = IndexedFile(path, IndexState.FILE, identity(path, content))
@@ -289,14 +295,14 @@ class RenamesTest {
                 override fun validateNetwork(networkJson: String): String? = null
                 override fun stop() = Unit
                 override fun failure() = ""
-                override fun globalTree(folderId: String): List<RemoteEntry> = tree()
+                override fun readIndex(folderId: String, known: String?) = remoteIndex(tree(), known)
                 override fun startDownload(folderId: String, names: List<String>, target: File): String = throw IOException("not here")
                 override fun downloadProgress(id: String): TransferProgress = throw IOException("not here")
                 override fun cancelDownload(id: String) = Unit
                 override fun stagedBytes(target: File) = 0L
             }
             return RestSyncEngine(
-                scope, process, File(dir, "home"), File(dir, "folders"), selection, cache, catalogue, MutableStateFlow(null),
+                scope, process, File(dir, "home"), File(dir, "folders"), selection, cache, catalogue, MutableStateFlow(Decision.ANYWHERE),
                 transferHost = object : TransferHost {
                     override fun schedule(request: TransferRequest, estimatedBytes: Long, attempt: String?) = false
                     override fun enqueueUpdate() = Unit

@@ -3,7 +3,11 @@ package app.avoska.engine
 import app.avoska.backup.BackupComputer
 import app.avoska.backup.BackupDocument
 import app.avoska.backup.BackupFolder
+import app.avoska.backup.BackupSecrets
 import app.avoska.backup.BackupSettings
+import app.avoska.backup.DeviceIdentity
+import app.avoska.backup.PasswordFolder
+import app.avoska.backup.PasswordShare
 import app.avoska.backup.PendingRestore
 import app.avoska.Preferences
 import kotlinx.serialization.json.Json
@@ -20,7 +24,9 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -108,7 +114,67 @@ class RestoreApplyTest {
         assertEquals(setOf("movies"), syncthing.folders.keys)
     }
 
+    @Test
+    fun passwordSharesGoInAsAcceptsWithAPasswordAndRepeatSafely() {
+        val syncthing = FakeSyncthing(
+            devices = mutableMapOf(own to device(own, "Phone")),
+            folders = mutableMapOf("notes" to buildJsonObject {
+                put("id", "notes"); put("path", "/elsewhere"); put("paused", false)
+                put("devices", buildJsonArray { add(buildJsonObject { put("deviceID", nas); put("encryptionPassword", "its own") }) })
+            }),
+        )
+        val document = BackupDocument(
+            BackupSettings.of(Preferences()),
+            listOf(BackupComputer(laptop, "Laptop"), BackupComputer(nas, "NAS")),
+            listOf(BackupFolder("movies", "Movies", listOf(laptop), emptyMap())),
+        )
+        fun shared(id: String, password: String) = PasswordFolder(id, id.replaceFirstChar(Char::uppercase), emptyMap(), listOf(PasswordShare(nas, password)))
+        val folders = listOf(shared("movies", "one"), shared("books", "two"), shared("notes", "three"), shared("removed", "four"))
+        val dataRoot = tmp.newFolder("folders")
+        val pending = PendingRestore(File(tmp.root, "restore.json"))
+        val identity = DeviceIdentity("certificate", "key")
+        pending.write(document, localApplied = true, secrets = BackupSecrets(identity, folders))
+        assertEquals("the identity comes first", null, restorePending(syncthing.api, pending, own, dataRoot, setOf("removed")))
+        assertEquals(emptyList<String>(), syncthing.mutations)
+        pending.identityDone(identity, installed = true)
+
+        // A failure on the way keeps the passwords for the next refresh.
+        syncthing.onFolderPut = { if (syncthing.folders.containsKey("movies")) throw IOException("the folder was not saved") }
+        assertThrows(IOException::class.java) { restorePending(syncthing.api, pending, own, dataRoot, setOf("removed")) }
+        assertEquals(folders, pending.read()?.secrets?.passwordFolders)
+        syncthing.onFolderPut = {}
+        assertEquals(RestoreResult(0, 1, passwords = true), restorePending(syncthing.api, pending, own, dataRoot, setOf("removed")))
+        assertFalse(pending.exists())
+
+        assertEquals(mapOf(
+            "movies" to mapOf(nas to "one"), "books" to mapOf(nas to "two"), "notes" to mapOf(nas to "its own"),
+        ), parseFolderPasswords(syncthing.config()))
+        val config = parseConfig(syncthing.config())
+        assertEquals(listOf(laptop, nas), config.folders.single { it.id == "movies" }.deviceIds)
+        assertEquals("Books", config.folders.single { it.id == "books" }.label)
+        assertTrue("no folder waits", config.folders.none { it.paused || hasPendingFolderAccept(it) })
+        assertEquals("only password shares: untrusted, as after an accept", setOf(nas), config.devices.filter { it.untrusted }.map { it.id }.toSet())
+
+        syncthing.mutations.clear()
+        assertEquals(RestoreResult(0, 0, passwords = true), applyRestore(syncthing.api, document, own, dataRoot, setOf("removed"), folders))
+        assertEquals(emptyList<String>(), syncthing.mutations)
+    }
+
     private fun device(id: String, name: String) = buildJsonObject { put("deviceID", id); put("name", name) }
+
+    @Test
+    fun anUntrustedComputerComesBackUntrustedAndGetsNoFolderWithoutAPassword() {
+        val syncthing = FakeSyncthing(devices = mutableMapOf(own to device(own, "Phone")), folders = mutableMapOf())
+        val document = BackupDocument(
+            BackupSettings.of(Preferences()),
+            listOf(BackupComputer(laptop, "Laptop"), BackupComputer(nas, "NAS", untrusted = true)),
+            listOf(BackupFolder("movies", "Movies", listOf(laptop, nas), emptyMap()), BackupFolder("books", "Books", listOf(nas), emptyMap())),
+        )
+        applyRestore(syncthing.api, document, own, tmp.newFolder("folders"), skip = emptySet())
+        val config = parseConfig(syncthing.config())
+        assertEquals(listOf(nas), config.devices.filter { it.untrusted }.map { it.id })
+        assertEquals(mapOf("movies" to listOf(laptop)), config.folders.associate { it.id to it.deviceIds })
+    }
 
     /** Syncthing's config endpoints over an in-memory config. */
     private class FakeSyncthing(val devices: MutableMap<String, JsonObject>, val folders: MutableMap<String, JsonObject>) {
@@ -135,6 +201,12 @@ class RestoreApplyTest {
                     onFolderPut()
                     mutations += "PUT folder $id"
                     folders[id] = request.json()
+                    JsonObject(emptyMap())
+                }
+                request.method == "GET" && path.startsWith("/rest/config/folders/") -> folders.getValue(id)
+                request.method == "PATCH" && path.startsWith("/rest/config/devices/") -> {
+                    mutations += "PATCH device $id"
+                    devices[id] = JsonObject(devices.getValue(id) + request.json())
                     JsonObject(emptyMap())
                 }
                 request.method == "PATCH" && path.startsWith("/rest/config/folders/") -> {

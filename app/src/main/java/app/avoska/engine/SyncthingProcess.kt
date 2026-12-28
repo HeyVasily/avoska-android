@@ -1,5 +1,6 @@
 package app.avoska.engine
 
+import app.avoska.backup.DeviceIdentity
 import app.avoska.syncthing.bridge.Bridge
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -28,6 +29,21 @@ internal interface SyncthingProcess : Staging {
     /** Null when Syncthing would accept the network options, otherwise why not. */
     fun validateNetwork(networkJson: String): String?
 
+    /** The device ID of [identity], or null when Syncthing could not load the pair. Needs no running Syncthing. */
+    fun identityId(identity: DeviceIdentity): String? = throw UnsupportedOperationException("identities")
+
+    /**
+     * Gives the stopped Syncthing in [home] the [identity] and returns its device ID; everything else
+     * in the home stays. After a failure or a kill it has to run again before a start.
+     */
+    fun installIdentity(home: File, identity: DeviceIdentity): String = throw UnsupportedOperationException("identities")
+
+    /**
+     * Moves the files of a deletion cut short from Syncthing's folder back to the library, while
+     * Syncthing is stopped. Throws when one cannot go back, or the bridge cannot read its journal.
+     */
+    fun restoreMoved(home: File): Unit = throw UnsupportedOperationException("changes from the phone")
+
     fun stop()
 
     /** False once Syncthing has stopped, also when it stopped by itself; [failure] then says why. */
@@ -35,7 +51,11 @@ internal interface SyncthingProcess : Staging {
 
     fun failure(): String
 
-    fun globalTree(folderId: String): List<RemoteEntry>
+    /**
+     * The list of [folderId], or null when the index still is at the revision [known]. Throws
+     * unless the list is whole.
+     */
+    fun readIndex(folderId: String, known: String?): RemoteIndex?
     fun globalFiles(folderId: String, names: List<String>): List<IndexedFile>
     fun startDownload(folderId: String, names: List<String>, target: File): String
     fun downloadProgress(id: String): TransferProgress
@@ -61,6 +81,13 @@ internal interface SyncthingProcess : Staging {
 
     /** Dials every computer that is not connected now; a connected one is left alone. */
     fun dialNow() = Unit
+
+    /**
+     * With Syncthing stopped, listens for local discovery of the computers [deviceIds] for up to
+     * [timeoutMillis] and returns each one heard with the phone's subnets it was heard on. Throws
+     * while Syncthing runs; a start ends it early.
+     */
+    fun probeLocal(deviceIds: List<String>, timeoutMillis: Long): Map<String, List<String>> = emptyMap()
 }
 
 /**
@@ -76,6 +103,11 @@ data class ChangeProgress(
     val mine: List<String> = emptyList(),
     val reason: String = "",
     val error: String = "",
+    /** Of a failure: its stage and the errors behind it, without the names of files. */
+    val cause: String = "",
+    /** Of the reason no-space, when known before a copy began. */
+    val spaceNeeded: Long = 0,
+    val spaceFree: Long = 0,
     val partial: Boolean = false,
     val bytesDone: Long = 0,
     val bytesTotal: Long = 0,
@@ -100,14 +132,25 @@ internal object BridgeProcess : SyncthingProcess {
         e.message ?: e.toString()
     }
 
+    // The bridge names no reason: the pair is not valid.
+    override fun identityId(identity: DeviceIdentity): String? =
+        runCatching { Bridge.identityID(identity.cert, identity.key) }.getOrNull()
+
+    override fun installIdentity(home: File, identity: DeviceIdentity): String =
+        Bridge.installIdentity(home.absolutePath, identity.cert, identity.key)
+
+    override fun restoreMoved(home: File) = Bridge.restoreMoved(home.absolutePath)
+
     override fun stop() = Bridge.stop()
 
     override fun isRunning(): Boolean = Bridge.running()
 
     override fun failure(): String = Bridge.failure()
 
-    override fun globalTree(folderId: String): List<RemoteEntry> =
-        parseTree(Json.parseToJsonElement(Bridge.globalTree(folderId, "", -1)))
+    override fun readIndex(folderId: String, known: String?): RemoteIndex? {
+        val list = Bridge.readIndex(folderId, known.orEmpty())
+        return if (list.unchanged()) null else RemoteIndex.read(list.revision(), list.count(), list::next)
+    }
 
     override fun globalFiles(folderId: String, names: List<String>): List<IndexedFile> =
         Json.parseToJsonElement(Bridge.globalFiles(folderId, namesJson(names))).jsonArray.map { row ->
@@ -156,6 +199,7 @@ internal object BridgeProcess : SyncthingProcess {
             put("kind", JsonPrimitive(change.kind.name.lowercase(java.util.Locale.ROOT)))
             change.from?.let { put("from", JsonPrimitive(it)) }
             change.to?.let { put("to", JsonPrimitive(it)) }
+            put("phones", JsonArray(change.phoneIds.map(::JsonPrimitive)))
             if (change.directory) {
                 require(sources.size == change.files.size)
                 put("directory", JsonPrimitive(true))
@@ -186,6 +230,9 @@ internal object BridgeProcess : SyncthingProcess {
             mine = (item["mine"] as? JsonArray)?.map { it.jsonPrimitive.content }.orEmpty(),
             reason = item.text("reason"),
             error = item.text("error"),
+            cause = item.text("cause"),
+            spaceNeeded = item.number("spaceNeeded"),
+            spaceFree = item.number("spaceFree"),
             partial = item["partial"]?.jsonPrimitive?.booleanOrNull == true,
             bytesDone = item.number("bytesDone"),
             bytesTotal = item.number("bytesTotal"),
@@ -201,6 +248,10 @@ internal object BridgeProcess : SyncthingProcess {
         Bridge.announceKnown(JsonObject(addresses.mapValues { (_, list) -> JsonArray(list.map(::JsonPrimitive)) }).toString())
 
     override fun dialNow() = Bridge.dialNow()
+
+    override fun probeLocal(deviceIds: List<String>, timeoutMillis: Long): Map<String, List<String>> =
+        Json.parseToJsonElement(Bridge.probeLocal(namesJson(deviceIds), timeoutMillis)).jsonObject
+            .mapValues { (_, list) -> list.jsonArray.map { it.jsonPrimitive.content } }
 
     override fun stagedFiles(target: File): List<StagedFile> =
         Json.parseToJsonElement(Bridge.stagedFiles(target.absolutePath)).jsonArray.map { row ->

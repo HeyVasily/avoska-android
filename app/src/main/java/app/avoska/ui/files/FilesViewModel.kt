@@ -5,10 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.avoska.AppSettings
 import app.avoska.R
-import app.avoska.engine.Device
 import app.avoska.Preferences
+import app.avoska.Sort
 import app.avoska.SortOrder
-import app.avoska.SyncNetwork
 import app.avoska.engine.Connection
 import app.avoska.engine.FileList
 import app.avoska.engine.EngineStatus
@@ -20,17 +19,21 @@ import app.avoska.engine.ListSource
 import app.avoska.engine.OpenTarget
 import app.avoska.engine.PasswordCheck
 import app.avoska.engine.SyncEngine
-import app.avoska.engine.SyncFailure
 import app.avoska.engine.RunStage
 import app.avoska.engine.SyncKind
+import app.avoska.engine.SyncStatus
 import app.avoska.engine.runStage
-import app.avoska.engine.SyncNetworkBlock
+import app.avoska.engine.NetworkWait
+import app.avoska.engine.TransferClass
 import app.avoska.engine.TransferPause
 import app.avoska.engine.isAtOrUnder
 import app.avoska.open.MimeTypes
 import app.avoska.open.OpenResult
 import app.avoska.ui.common.FolderAge
 import app.avoska.ui.common.folderAge
+import app.avoska.ui.pairing.notReady
+import app.avoska.ui.pairing.AcceptMemory
+import app.avoska.ui.pairing.offerPlan
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -59,7 +62,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Why Sync, or Resume, is disabled. */
 enum class SyncBlock {
-    CONNECTING, OFFLINE_MODE, NO_DEVICE, ENGINE_FAILED, NETWORK_OFF, NETWORK_NOT_ALLOWED, NOTHING_TO_DOWNLOAD, NOT_ENOUGH_SPACE,
+    CONNECTING, OFFLINE_MODE, NO_DEVICE, ENGINE_FAILED, NETWORK_NOT_ALLOWED, NOTHING_TO_DOWNLOAD, NOT_ENOUGH_SPACE,
 }
 
 sealed interface SyncBar {
@@ -67,10 +70,15 @@ sealed interface SyncBar {
         val pendingBytes: Long,
         val freeBytes: Long,
         val block: SyncBlock?,
-        val failure: SyncFailure?,
-        val spaceRequired: Long = pendingBytes,
-        val networkBlock: SyncNetworkBlock? = null,
         val showSelectionHint: Boolean = false,
+        /** The button; null when there is no work, and then no bar. */
+        val action: BarAction? = null,
+        /** The one-time permission the button asks for first, when the work waits for its network. */
+        val confirm: OnceConfirm? = null,
+        /** What large files wait for while changes may go. */
+        val largeWait: NetworkWait? = null,
+        /** Changes from the phone waiting to be sent. */
+        val changes: Int = 0,
     ) : SyncBar
     data class Running(
         val doneBytes: Long,
@@ -84,7 +92,6 @@ sealed interface SyncBar {
         val kind: SyncKind = SyncKind.SYNC,
         val starting: Boolean = false,
         val waitingForDevice: Boolean = false,
-        val networkBlock: SyncNetworkBlock? = null,
         /** Seconds left at the recent download rate, null while the rate is not known. */
         val secondsLeft: Long? = null,
         /** Changes from the phone this run is sending now; files download after them. */
@@ -113,46 +120,39 @@ sealed interface FilesMessage {
 }
 
 /** A folder offer; one that [needsPassword] opens the Folder password screen before it is accepted. */
-data class OfferItem(val offer: FolderOffer, val deviceName: String, val needsPassword: Boolean)
+data class OfferItem(
+    val offer: FolderOffer,
+    val deviceName: String,
+    val needsPassword: Boolean,
+    /** The phone has the folder from another computer: an accept makes one list of both. */
+    val joins: Boolean = false,
+)
 
 /** A device of the folder whose folder password Syncthing refused. */
 data class PasswordProblem(val deviceId: String, val deviceName: String, val check: PasswordCheck)
 
 data class IntroducerOffer(val deviceId: String, val deviceName: String, val saving: Boolean = false, val failed: Boolean = false)
 
-data class ConnectionDetails(
-    val connection: Connection,
-    val devices: List<Device>,
-    val canOpenDiscovery: Boolean,
-) {
-    val canRetry: Boolean get() = connection is Connection.Failed
-
-    val advice: Int? get() = when (connection) {
-        Connection.Connecting -> R.string.status_advice_connecting
-        Connection.NoDevice -> if (devices.isEmpty()) R.string.status_advice_add else R.string.status_advice_connect
-        Connection.Disabled -> R.string.status_advice_offline
-        is Connection.Failed -> if (canOpenDiscovery) R.string.network_servers_unreadable else R.string.status_advice_retry
-        is Connection.Online -> if (devices.any { !it.connected }) R.string.status_advice_connect else null
-    }
-}
-
-internal fun EngineStatus.connectionDetails(prefs: Preferences) =
-    ConnectionDetails(connection, devices, connection is Connection.Failed && prefs.networkUnreadable)
-
 data class FilesUiState(
     val title: String,
-    val connectionDetails: ConnectionDetails,
+    val details: SyncDetails,
+    /** Offline mode is on. */
+    val offline: Boolean = false,
     /** How old the list is while no computer confirms it, otherwise when this folder was last synced. */
     val age: FolderAge? = null,
     val tab: FilesTab = FilesTab.ALL,
-    val sort: SortOrder = SortOrder.NAME,
+    val sort: Sort = Sort(),
     val sortMenu: Boolean = false,
+    /** The sheet of the status line is open. */
+    val statusSheet: Boolean = false,
     val list: FilesList = FilesList.Getting(),
     val onDeviceBytes: Long? = null,
     val bar: SyncBar,
     val canDownload: Boolean,
     /** Flow 2: folders offered later by any device. */
     val offers: List<OfferItem> = emptyList(),
+    /** Computers whose setup is not finished. */
+    val notReady: Int = 0,
     val accepted: FolderOffer? = null,
     /** A device of this folder whose folder password does not work. */
     val passwordProblem: PasswordProblem? = null,
@@ -162,7 +162,9 @@ data class FilesUiState(
     val confirmRemoveGroup: OnDeviceGroup? = null,
     /** The shared folder's label, the heading of its root files on the On device tab. */
     val folderLabel: String = title,
-    val details: FileRow? = null,
+    /** The name of every shared folder by ID. */
+    val folderLabels: Map<String, String> = emptyMap(),
+    val fileDetails: FileRow? = null,
     val message: FilesMessage? = null,
     val confirmDownload: Entry? = null,
     val tapDownload: TapDownload? = null,
@@ -186,8 +188,9 @@ data class FilesUiState(
     val confirmReset: Boolean = false,
     /** False when the queue of changes from the phone could not be read; Reset changes then shows. */
     val changesReadable: Boolean = true,
+    /** The question before something runs once on a network its levels do not allow. */
+    val once: OnceConfirm? = null,
 ) {
-    val connection: Connection get() = connectionDetails.connection
     val rows: List<FileRow>? get() = (list as? FilesList.Rows)?.entries
 }
 
@@ -209,8 +212,10 @@ data class ChangeDialog(
 /** Identity matters: a new Remove press is a new request even for the same files. */
 class RemoveGroupRequest(val path: String, val refs: Set<FileRef>)
 
-/** A file to open and what the engine found for it: null when no copy is on the device. */
-data class OpenRequest(val ref: FileRef, val target: OpenTarget?, val chooseApp: Boolean = false)
+/**
+ * A file to open, or to [share], and what the engine found for it: null when no copy is on the device.
+ */
+data class OpenRequest(val ref: FileRef, val target: OpenTarget?, val chooseApp: Boolean = false, val share: Boolean = false)
 
 /** [showAddress] once neither a store app nor a browser could open VLC's page. */
 data class NoPlayer(val ref: FileRef, val showAddress: Boolean = false)
@@ -223,8 +228,9 @@ private data class LocalUi(
     val accepted: FolderOffer? = null,
     val tab: FilesTab = FilesTab.ALL,
     /** Storage's size order for this screen; otherwise the saved order applies. */
-    val sort: SortOrder? = null,
+    val sort: Sort? = null,
     val sortMenu: Boolean = false,
+    val statusSheet: Boolean = false,
     val menu: FileRef? = null,
     val remove: FileRef? = null,
     /** The On device group to remove and the files it held when the user pressed Remove. */
@@ -239,13 +245,21 @@ private data class LocalUi(
     val delete: FileRef? = null,
     val change: ChangeDialog? = null,
     val confirmReset: Boolean = false,
+    val once: OnceConfirm? = null,
     /**
      * Keep choices shown before the listing has them. A saved one is dropped once the listing shows
      * it or no longer lists the file, or when a later Download now of it or a folder above it ran;
      * a failed one at once.
      */
     val keeps: Map<FileRef, KeepChoice> = emptyMap(),
-)
+) {
+    /**
+     * Every change counts, also back to an earlier state: the screen's state reads the present value,
+     * so it can show a dialog that closed at once, and only the change back takes it down.
+     */
+    override fun equals(other: Any?) = this === other
+    override fun hashCode() = System.identityHashCode(this)
+}
 
 /** Identity matters: a newer choice for the same file replaces an older one still being saved. */
 private class KeepChoice(val keep: Boolean, val written: Boolean = false)
@@ -265,11 +279,13 @@ class FilesViewModel(
     internal val searchOnly: Boolean = false,
     /** Starts a copy of a file of the library to shared Downloads, beyond this screen; then reports whether it was saved. */
     private val saveToDownloads: (OpenTarget, (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
+    /** The accepts of the setup of computers. */
+    setupAccepts: StateFlow<AcceptMemory> = MutableStateFlow(AcceptMemory()),
 ) : ViewModel() {
     private val local = MutableStateFlow(
         when {
             dir.isNotEmpty() -> LocalUi()
-            fromStorage -> LocalUi(tab = FilesTab.ON_DEVICE, sort = SortOrder.SIZE)
+            fromStorage -> LocalUi(tab = FilesTab.ON_DEVICE, sort = Sort(SortOrder.SIZE))
             // Without a network only the files on the device open.
             settings.preferences.value.offlineMode || isNetworkMetered() == null -> LocalUi(tab = FilesTab.ON_DEVICE)
             else -> LocalUi()
@@ -314,7 +330,7 @@ class FilesViewModel(
     val uiState: StateFlow<FilesUiState> =
         combine(
             engine.status,
-            settings.preferences,
+            combine(settings.preferences, setupAccepts, ::Pair),
             combine(
                 (if (searchOnly) flowOf(NO_FILES) else engine.fileList(folderId, dir)).onEach { lastListing.value = it }
                     .map<FileList, FileList?> { it }.onStart { emit(lastListing.value) },
@@ -326,10 +342,10 @@ class FilesViewModel(
             combine(indexDeadline, engine.phoneChanges, engine.copies, engine.changeQueueReadable) { _, changes, copies, readable ->
                 pendingChangeRows(changes, copies).takeIf { readable }
             },
-        ) { status, prefs, (listing, matches), _, queue ->
+        ) { status, (prefs, accepts), (listing, matches), _, queue ->
             // combine can still hold the state from before the last change, such as an expired request.
             val ui = local.value
-            build(status, prefs, listing, ui, matches, queue).also { state ->
+            build(status, prefs, accepts, listing, ui, matches, queue).also { state ->
                 // A saved choice is dropped once the listing shows it, or no longer lists the file.
                 // Search results count as listed, so a result in another folder keeps its choice.
                 if (listing != null) {
@@ -350,7 +366,7 @@ class FilesViewModel(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(stopTimeoutMillis),
                 build(
-                    engine.status.value, settings.preferences.value, null, local.value,
+                    engine.status.value, settings.preferences.value, setupAccepts.value, null, local.value,
                     queue = pendingChangeRows(engine.phoneChanges.value, engine.copies.value).takeIf { engine.changeQueueReadable.value },
                 ),
             )
@@ -409,15 +425,54 @@ class FilesViewModel(
     /** True from a pull to refresh until a computer of the folder confirmed the list, or a timeout. */
     val refreshing: StateFlow<Boolean> = listRefresh.refreshing
 
-    fun refresh() = listRefresh.start()
+    /**
+     * Pull to refresh: the list, and where the levels keep changes off this network a Sync of the
+     * changes once, asked first only while roaming.
+     */
+    fun refresh() {
+        val status = engine.status.value
+        refreshConfirm(status)?.let { confirm ->
+            local.update { it.copy(once = confirm) }
+            return
+        }
+        if (status.changesWait != null && status.network != null) engine.syncOnce(setOf(TransferClass.CHANGES))
+        listRefresh.start()
+    }
 
-    fun selectSort(sort: SortOrder) {
-        settings.setSortOrder(sort)
+    /** The bar's button: asks first when its work waits for its network. */
+    fun barAction() {
+        val confirm = (uiState.value.bar as? SyncBar.Idle)?.confirm
+        if (confirm != null) local.update { it.copy(once = confirm) } else sync()
+    }
+
+    fun dismissOnce() = local.update { it.copy(once = null) }
+
+    fun confirmOnce() {
+        val confirm = local.value.once ?: return
+        dismissOnce()
+        when (val target = confirm.target) {
+            OnceTarget.Sync -> if (!engine.syncOnce(confirm.classes)) local.update { it.copy(message = FilesMessage.SyncNotStarted) }
+            OnceTarget.Refresh -> {
+                engine.syncOnce(confirm.classes)
+                listRefresh.start()
+            }
+            is OnceTarget.Download -> queue { if (downloadNow(target.ref) == null) downloadFailed(target.ref) }
+        }
+    }
+
+    fun selectSort(order: SortOrder) {
+        settings.setSort((local.value.sort ?: settings.preferences.value.sort).select(order))
         local.update { it.copy(sort = null, sortMenu = false) }
     }
 
+    /** To free up space: the files on the phone, the largest first, for this visit. */
+    fun showLargestOnDevice() = local.update { it.copy(tab = FilesTab.ON_DEVICE, sort = Sort(SortOrder.SIZE)) }
+
     fun showSortMenu() = local.update { it.copy(sortMenu = true) }
     fun dismissSortMenu() = local.update { it.copy(sortMenu = false) }
+
+    fun showStatus() = local.update { it.copy(statusSheet = true) }
+    fun dismissStatus() = local.update { it.copy(statusSheet = false) }
 
     fun toggleKeep(row: FileRow, keep: Boolean) {
         when {
@@ -512,7 +567,7 @@ class FilesViewModel(
         if (local.value.tapDownload === download) setKeep(download.ref, false)
     }
 
-    private fun openFile(entry: Entry, chooseApp: Boolean = false) {
+    private fun openFile(entry: Entry, chooseApp: Boolean = false, share: Boolean = false) {
         // An outdated copy opens as it is. The download is requested in order with the selection
         // writes and, once queued, even if the screen is left: leaving ends only the open.
         val submitted = if (entry.hasLocalCopy) null
@@ -540,7 +595,7 @@ class FilesViewModel(
                     if (final != EntryState.OnDevice && state.first() != EntryState.OnDevice) return@launch
                 }
                 val target = withContext(Dispatchers.IO) { engine.openTarget(entry.ref) }
-                local.update { it.copy(open = OpenRequest(entry.ref, target, chooseApp)) }
+                local.update { it.copy(open = OpenRequest(entry.ref, target, chooseApp, share)) }
             } finally {
                 download?.let { tap -> local.update { if (it.tapDownload === tap) it.copy(tapDownload = null) else it } }
             }
@@ -555,7 +610,7 @@ class FilesViewModel(
         when (result) {
             OpenResult.OPENED -> it
             OpenResult.MISSING -> it.copy(message = FilesMessage.FileMissing)
-            OpenResult.NO_APP -> if (MimeTypes.isVideo(ref.path)) it.copy(noPlayer = NoPlayer(ref)) else it.copy(message = FilesMessage.NoApp)
+            OpenResult.NO_APP -> if (!request.share && MimeTypes.isVideo(ref.path)) it.copy(noPlayer = NoPlayer(ref)) else it.copy(message = FilesMessage.NoApp)
             OpenResult.INSTALL_NOT_ALLOWED -> it.copy(allowInstalls = AllowInstalls(request))
         }
     }
@@ -599,11 +654,16 @@ class FilesViewModel(
     fun onMenuAction(row: FileRow, action: MenuAction) {
         local.update { it.copy(menu = null) }
         when (action) {
-            MenuAction.DOWNLOAD_NOW -> queue {
-                if (downloadNow(row.entry.ref) == null) downloadFailed(row.entry.ref)
+            MenuAction.DOWNLOAD_NOW -> {
+                val entry = row.entry
+                val largeBytes = settings.preferences.value.levels.largeBytes
+                val confirm = downloadConfirm(engine.status.value, entry.ref, entry.sizeBytes, entry.isFolder, largeBytes)
+                if (confirm != null) local.update { it.copy(once = confirm) }
+                else queue { if (downloadNow(entry.ref) == null) downloadFailed(entry.ref) }
             }
             MenuAction.OPEN -> openFile(row)
             MenuAction.OPEN_WITH -> openFile(row.entry, chooseApp = true)
+            MenuAction.SHARE -> openFile(row.entry, share = true)
             MenuAction.SAVE_TO_DOWNLOADS -> saveToDownloads(row.entry.ref)
             MenuAction.DELETE -> local.update { it.copy(delete = row.entry.ref) }
             MenuAction.RENAME -> local.update { it.copy(change = ChangeDialog(row.entry.ref, move = false)) }
@@ -692,6 +752,10 @@ class FilesViewModel(
         }
     }
 
+    /** The selection could not be read; the banner stays until a new one is confirmed and saved. */
+    val selectionLost: StateFlow<Boolean> = engine.selectionLost
+    fun confirmSelection() { viewModelScope.launch { engine.confirmSelection() } }
+
     fun confirmRemove() {
         local.value.remove?.let { setKeep(it, false) }
         local.update { it.copy(remove = null) }
@@ -728,7 +792,7 @@ class FilesViewModel(
     fun messageShown() = local.update { it.copy(message = null) }
 
     fun sync() {
-        if (settings.preferences.value.syncNetwork != SyncNetwork.OFF && !engine.startSync()) {
+        if (!engine.startSync()) {
             local.update { it.copy(message = FilesMessage.SyncNotStarted) }
         }
     }
@@ -738,6 +802,11 @@ class FilesViewModel(
         if (uiState.value.bar.let { it is SyncBar.Running && it.resumeBlock == null } && !engine.resumeSync()) {
             local.update { it.copy(message = FilesMessage.SyncNotStarted) }
         }
+    }
+
+    /** The status sheet's Resume: a pause can outlast the sync it ended, which then starts again. */
+    fun resumeHeld() {
+        if (!engine.resumeSync()) sync()
     }
 
     fun stop() = reportChange(engine.stopSync())
@@ -789,6 +858,7 @@ class FilesViewModel(
     private fun build(
         status: EngineStatus,
         prefs: Preferences,
+        accepts: AcceptMemory,
         listing: FileList?,
         ui: LocalUi,
         matches: SearchMatches? = null,
@@ -801,7 +871,7 @@ class FilesViewModel(
         val onDevice = listing?.onDevice?.let { files ->
             if (dir.isEmpty()) files else files.filter { it.ref.path.startsWith("$dir/") }
         }
-        val sort = ui.sort ?: prefs.sortOrder
+        val sort = ui.sort ?: prefs.sort
         fun shown(entry: Entry) = ui.keeps[entry.ref]?.let { entry.copy(keep = it.keep) } ?: entry
         // Search results can come from every folder: each row takes its own folder's rules.
         val takesChanges = status.folders.filter { it.takesChanges }.mapTo(mutableSetOf()) { it.id }
@@ -824,7 +894,8 @@ class FilesViewModel(
         val list = if (listing?.acceptFailed == true && ui.tab == FilesTab.ALL && status.listSource != ListSource.OFFLINE) {
             FilesList.Unavailable
         } else filesList(
-            ui.tab, status.listSource, folder != null, listing?.listing, rows?.let { sortRows(it, sort) },
+            // Until the copies on the phone are read, no source tells what there is.
+            ui.tab, status.listSource.takeIf { status.libraryRead } ?: ListSource.STARTING, folder != null, listing?.listing, rows?.let { sortRows(it, sort) },
             status.folderConnections[folderId]?.elapsedNow(), !status.hasSelectionOrCopies,
             source?.let { it.name ?: it.id.substringBefore('-') },
             withoutSharingDevice = folder?.deviceCount == 0,
@@ -849,16 +920,20 @@ class FilesViewModel(
             (list as? FilesList.Rows)?.entries.orEmpty().associateBy { it.entry.ref }
         return FilesUiState(
             title = if (dir.isEmpty()) label else dir.substringAfterLast('/'),
-            connectionDetails = status.connectionDetails(prefs),
+            // The search of its own has no folder: like the folder list, it looks at every computer.
+            details = status.syncDetails(prefs, folderId.takeUnless { searchOnly }, queue?.map { it.change }.orEmpty()),
+            offline = status.connection == Connection.Disabled,
             age = folderAge(folder),
             tab = ui.tab,
             sort = sort,
             sortMenu = ui.sortMenu,
+            statusSheet = ui.statusSheet,
             list = list,
             onDeviceBytes = onDevice?.takeUnless { searchOnly }?.sumOf { it.localBytes },
-            bar = syncBar(status, prefs),
+            bar = syncBar(status),
             canDownload = status.canDownload,
-            offers = status.offerItems(),
+            offers = status.offerItems(status.offerPlan(prefs.setup, accepts).asked),
+            notReady = status.notReady(prefs.setup).size,
             accepted = ui.accepted,
             introducerOffer = introducerOffer(status, prefs, ui),
             passwordProblem = status.folders.firstOrNull { it.id == folderId }?.deviceIds.orEmpty()
@@ -872,7 +947,8 @@ class FilesViewModel(
                     ?.takeIf { it.rows.isNotEmpty() }
             },
             folderLabel = label,
-            details = ui.details?.let(byRef::get),
+            folderLabels = status.folders.associate { it.id to it.label },
+            fileDetails = ui.details?.let(byRef::get),
             message = ui.message,
             confirmDownload = ui.confirmDownload,
             tapDownload = ui.tapDownload,
@@ -884,6 +960,7 @@ class FilesViewModel(
             change = ui.change,
             confirmReset = ui.confirmReset,
             changesReadable = byFolder != null,
+            once = ui.once,
         )
     }
 
@@ -912,16 +989,18 @@ private fun connectionBlock(status: EngineStatus): SyncBlock? = when (status.con
     is Connection.Online -> null
 }
 
-internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
-    val networkOff = prefs.syncNetwork == SyncNetwork.OFF
-    status.sync?.takeUnless {
-        it.kind == SyncKind.UPDATE && (it.starting ||
-            (it.pauseReason == TransferPause.NETWORK && status.syncNetworkAllowed && !networkOff))
-    }?.let { run ->
+/** The run the screens show; an automatic one that waits for Android to start it, or to try again, is none. */
+internal val EngineStatus.shownRun: SyncStatus?
+    get() = sync?.takeUnless {
+        it.kind == SyncKind.UPDATE && (it.starting || (it.pauseReason == TransferPause.NETWORK && changesWait == null))
+    }
+
+internal fun syncBar(status: EngineStatus): SyncBar {
+    val allowed = status.changesWait == null
+    status.shownRun?.let { run ->
         val block = when {
             status.connection == Connection.Disabled -> SyncBlock.OFFLINE_MODE
-            run.kind != SyncKind.SINGLE_DOWNLOAD && networkOff -> SyncBlock.NETWORK_OFF
-            run.kind != SyncKind.SINGLE_DOWNLOAD && !status.syncNetworkAllowed -> SyncBlock.NETWORK_NOT_ALLOWED
+            run.kind != SyncKind.SINGLE_DOWNLOAD && !allowed -> SyncBlock.NETWORK_NOT_ALLOWED
             else -> null
         }
         return SyncBar.Running(
@@ -935,33 +1014,38 @@ internal fun syncBar(status: EngineStatus, prefs: Preferences): SyncBar {
             kind = run.kind,
             starting = run.starting,
             waitingForDevice = run.waitingForDevice,
-            networkBlock = status.networkBlock,
             secondsLeft = run.secondsLeft.takeUnless { run.paused || run.starting || run.waitingForDevice },
             changesLeft = run.changesLeft,
         )
     }
+    val confirm = syncConfirm(status)
     val block = when {
         status.connection == Connection.Disabled -> SyncBlock.OFFLINE_MODE
-        networkOff -> SyncBlock.NETWORK_OFF
-        !status.syncNetworkAllowed -> SyncBlock.NETWORK_NOT_ALLOWED
-        connectionBlock(status) != null -> connectionBlock(status)
+        // A network the levels do not allow asks for a one-time permission; no network blocks.
+        !allowed && confirm == null -> SyncBlock.NETWORK_NOT_ALLOWED
+        connectionBlock(status) != null && allowed -> connectionBlock(status)
         !status.hasPendingFiles && status.queuedChanges == 0 -> SyncBlock.NOTHING_TO_DOWNLOAD
         status.spaceRequired > status.freeBytes -> SyncBlock.NOT_ENOUGH_SPACE
         else -> null
     }
     return SyncBar.Idle(
-        status.pendingBytes, status.freeBytes, block, status.failure, status.spaceRequired, status.networkBlock,
+        status.pendingBytes, status.freeBytes, block,
         showSelectionHint = !status.hasSelectionOrCopies,
+        action = barAction(status),
+        confirm = confirm.takeIf { block == null },
+        largeWait = status.networkWaits[TransferClass.LARGE].takeIf { allowed && (status.waitingBytes > 0 || status.waitingChanges > 0) },
+        changes = status.queuedChanges,
     )
 }
 
 internal val FolderOffer.offerKey: Pair<String, String> get() = folderId to deviceId
 
-internal fun EngineStatus.offerItems(): List<OfferItem> = pendingOffers.map { offer ->
+internal fun EngineStatus.offerItems(offers: List<FolderOffer>): List<OfferItem> = offers.map { offer ->
     val device = devices.firstOrNull { it.id == offer.deviceId }
     OfferItem(
         offer,
         deviceName = device?.name ?: offer.deviceId.substringBefore('-'),
         needsPassword = offer.remoteEncrypted || device?.untrusted == true,
+        joins = folders.any { it.id == offer.folderId },
     )
 }

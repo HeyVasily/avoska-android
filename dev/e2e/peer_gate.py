@@ -3,8 +3,15 @@
 
 import argparse
 import asyncio
+from datetime import datetime, timezone
+import itertools
 from pathlib import Path
 import socket
+
+
+def log(message):
+    """One line per connection event, in UTC, for lining up with the phone's and the peer's logs."""
+    print(f"{datetime.now(timezone.utc).isoformat(timespec='milliseconds')} {message}", flush=True)
 
 
 class Relay:
@@ -13,6 +20,8 @@ class Relay:
         self.remaining = None
         self.can_send = asyncio.Event()
         self.connections = set()
+        self.refusing = False
+        self.ids = itertools.count(1)
         self.set_allowance(None)
 
     def set_allowance(self, allowance):
@@ -36,18 +45,32 @@ class Relay:
                 await writer.drain()
 
     async def forward(self, phone_reader, phone_writer):
+        number = next(self.ids)
+        phone = phone_writer.get_extra_info("peername")
+        if self.refusing:
+            log(f"#{number} from {phone} refused")
+            phone_writer.close()
+            return
         connection = asyncio.current_task()
         self.connections.add(connection)
         peer_writer = None
         tasks = []
+        ended = "cancelled"
+        log(f"#{number} from {phone} open")
         try:
-            peer_reader, peer_writer = await asyncio.open_connection("127.0.0.1", self.peer_port)
+            try:
+                peer_reader, peer_writer = await asyncio.open_connection("127.0.0.1", self.peer_port)
+            except OSError as e:
+                ended = f"peer unreachable: {e}"
+                raise
             tasks = [
                 asyncio.create_task(self.pump(phone_reader, peer_writer)),
                 asyncio.create_task(self.pump(peer_reader, phone_writer, to_phone=True)),
             ]
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            ended = "phone closed first" if tasks[0] in done else "peer closed first"
         finally:
+            log(f"#{number} closed: {ended}")
             for task in tasks:
                 task.cancel()
             phone_writer.close()
@@ -60,8 +83,11 @@ class Relay:
         try:
             line = await asyncio.wait_for(reader.readline(), timeout=3)
             if line == b"open\n":
+                self.refusing = False
                 self.set_allowance(None)
-            elif line == b"disconnect\n":
+            elif line in (b"disconnect\n", b"refuse\n"):
+                # "refuse" also turns new connections away until "open".
+                self.refusing = line == b"refuse\n"
                 # A blocked pump can have peer data buffered ahead of EOF. Propagate
                 # the peer pause to the phone without releasing those bytes.
                 connections = tuple(self.connections)

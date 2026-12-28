@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,19 +36,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.avoska.R
-import app.avoska.SyncNetwork
 import app.avoska.diagnostics.DiagnosticsReport
 import app.avoska.ui.common.AppIcon
 import app.avoska.ui.common.AppTopBar
 import app.avoska.ui.common.formatSize
 import app.avoska.ui.theme.LocalStatusColors
+import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
     onAddDevice: () -> Unit,
-    onSyncNetwork: () -> Unit,
+    onChangesNetwork: () -> Unit,
+    onLargeNetwork: () -> Unit,
+    onLargeFileSize: () -> Unit,
     onStorage: () -> Unit,
     onDataUsed: () -> Unit,
     onNetworkServers: () -> Unit,
@@ -59,6 +62,9 @@ internal fun SettingsScreen(
     /** Opens the Folder password screen for a device, which lets the user pick the folder. */
     onFolderPassword: (deviceId: String) -> Unit = {},
     onOpenFolder: (folderId: String) -> Unit = {},
+    onSaveBackup: () -> Unit = {},
+    onRestoreBackup: () -> Unit = {},
+    onReset: () -> Unit = {},
     deviceRequests: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -68,6 +74,13 @@ internal fun SettingsScreen(
     LaunchedEffect(viewModel, context) {
         viewModel.removalMessages.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
+    val scroll = rememberScrollState()
+    LaunchedEffect(viewModel) {
+        if (viewModel.revealEnd) {
+            viewModel.revealEnd = false
+            scroll.scrollTo(snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE })
+        }
+    }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = { AppTopBar(stringResource(R.string.settings), onBack = onBack) },
@@ -76,22 +89,34 @@ internal fun SettingsScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(padding)
                 .padding(bottom = 16.dp),
         ) {
             SectionHeader(stringResource(R.string.section_sync))
             SettingsRow(
-                title = stringResource(R.string.sync_network),
-                value = stringResource(networkTitle(state.syncNetwork)),
-                chevron = true,
-                onClick = onSyncNetwork,
-            )
-            SettingsRow(
                 title = stringResource(R.string.background_sync),
                 hint = stringResource(R.string.background_sync_hint),
                 onClick = { viewModel.setBackgroundSync(!state.backgroundSync) },
                 trailing = { Switch(checked = state.backgroundSync, onCheckedChange = viewModel::setBackgroundSync) },
+            )
+            SettingsRow(
+                title = stringResource(R.string.sync_changes_on),
+                value = stringResource(levelTitle(state.levels.changes)),
+                chevron = true,
+                onClick = onChangesNetwork,
+            )
+            SettingsRow(
+                title = stringResource(R.string.download_large_on),
+                value = stringResource(levelTitle(state.levels.large)),
+                chevron = true,
+                onClick = onLargeNetwork,
+            )
+            SettingsRow(
+                title = stringResource(R.string.large_file_size),
+                value = formatSize(state.levels.largeBytes),
+                chevron = true,
+                onClick = onLargeFileSize,
             )
             SettingsRow(
                 title = stringResource(R.string.offline_mode),
@@ -134,7 +159,7 @@ internal fun SettingsScreen(
             }
             SettingsRow(
                 title = stringResource(R.string.storage),
-                value = stringResource(R.string.storage_value, formatSize(state.usedBytes), formatSize(state.freeBytes)),
+                value = state.usedBytes?.let { stringResource(R.string.storage_value, formatSize(it), formatSize(state.freeBytes)) },
                 chevron = true,
                 onClick = onStorage,
             )
@@ -155,7 +180,7 @@ internal fun SettingsScreen(
             )
             SettingsRow(title = stringResource(R.string.show_my_device_id), chevron = true, onClick = onShowDeviceId)
             SectionHeader(stringResource(R.string.section_backup))
-            BackupRows(viewModel, state.backupToGoogle)
+            BackupRows(viewModel, state.backupToGoogle, onSaveBackup, onRestoreBackup)
             SectionHeader(stringResource(R.string.section_about))
             SettingsRow(
                 title = stringResource(R.string.open_source_software),
@@ -176,6 +201,7 @@ internal fun SettingsScreen(
                     }
                 },
             )
+            SettingsRow(title = stringResource(R.string.reset_avoska), onClick = onReset)
         }
     }
     sheet?.let {
@@ -197,13 +223,6 @@ internal fun SettingsScreen(
 
 /** The privacy policy page in the public repository (docs/privacy.md). */
 const val PRIVACY_POLICY_URL = "https://github.com/HeyVasily/avoska-android/blob/master/docs/privacy.md"
-
-fun networkTitle(network: SyncNetwork): Int = when (network) {
-    SyncNetwork.OFF -> R.string.network_off
-    SyncNetwork.WIFI -> R.string.network_wifi
-    SyncNetwork.WIFI_AND_MOBILE -> R.string.network_wifi_mobile
-    SyncNetwork.ANY -> R.string.network_any
-}
 
 @Composable
 private fun SectionHeader(text: String) {

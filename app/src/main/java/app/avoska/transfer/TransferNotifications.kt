@@ -19,8 +19,10 @@ import app.avoska.engine.TransferPause
 import app.avoska.engine.TransferRequest
 import app.avoska.engine.TransferResult
 import app.avoska.ui.common.formatProgress
+import app.avoska.ui.common.formatSize
 import app.avoska.ui.common.percent
 import app.avoska.ui.common.timeLeftText
+import app.avoska.ui.files.failureTitle
 
 private const val PAUSE = "app.avoska.transfer.PAUSE"
 private const val STOP = "app.avoska.transfer.STOP"
@@ -47,10 +49,11 @@ internal class TransferNotifications(private val context: Context) {
 
     fun clear(id: Int) = manager.cancel(id)
 
-    /** Notices meant for a user away from Avoska: background completions and a waiting update. */
+    /** Notices meant for a user away from Avoska: background completions, a waiting update, days without a sync. */
     fun clearBackgroundCompletions() {
         SyncKind.entries.forEach { clear(backgroundCompletionId(it)) }
         clear(UPDATE_WAITING_ID)
+        clear(NOT_SYNCED_ID)
     }
 
     fun running(request: TransferRequest, status: SyncStatus? = null): Notification {
@@ -99,6 +102,17 @@ internal class TransferNotifications(private val context: Context) {
         }.build())
     }
 
+    /** Three days without a sync: Sync now opens Avoska and starts one. */
+    fun notSynced() {
+        val sync = TransferIntents.open(context, TransferRequest(SyncKind.SYNC))
+        show(NOT_SYNCED_ID, builder(R.string.not_synced).apply {
+            text(context.getString(R.string.not_synced_text))
+            setContentIntent(sync)
+            setAutoCancel(true)
+            addAction(action(R.string.sync_now, sync))
+        }.build())
+    }
+
     fun waitingForNetwork(status: SyncStatus?) {
         if (status == null) {
             clear(WAITING_SYNC_ID)
@@ -135,12 +149,13 @@ internal class TransferNotifications(private val context: Context) {
                 // WorkManager tries an automatic run again; only a lack of space needs the user.
                 if (request.kind == SyncKind.UPDATE && result.reason != SyncFailure.OUT_OF_SPACE) return
                 val (title, body) = when (result.reason) {
-                    SyncFailure.CONNECTION_LOST -> R.string.sync_stopped to R.string.notification_connection_lost_text
-                    SyncFailure.OUT_OF_SPACE -> R.string.sync_stopped to R.string.notification_out_of_space_text
-                    SyncFailure.OTHER -> R.string.failure_other to R.string.notification_failed_text
+                    SyncFailure.CONNECTION_LOST -> R.string.sync_stopped to context.getString(R.string.sheet_connection_lost_text)
+                    SyncFailure.OUT_OF_SPACE -> R.string.sync_stopped to outOfSpaceText()
+                    SyncFailure.OTHER -> R.string.failure_other to context.getString(R.string.notification_failed_text)
+                    else -> R.string.failure_other to context.getString(failureTitle(result.reason))
                 }
                 builder(title).apply {
-                    text(context.getString(body))
+                    text(body)
                     setAutoCancel(true)
                 }
             }
@@ -148,6 +163,14 @@ internal class TransferNotifications(private val context: Context) {
             TransferResult.Busy, TransferResult.Stopped, is TransferResult.Continued, TransferResult.Unreachable -> return
         }
         show(id, notification.build())
+    }
+
+    /** The missing amount as the status sheet names it, unless space was freed meanwhile. */
+    private fun outOfSpaceText(): String {
+        val status = (context.applicationContext as AvoskaApp).container().engine.status.value
+        val missing = status.spaceRequired - status.freeBytes
+        return if (missing > 0) context.getString(R.string.notification_out_of_space_text, formatSize(missing))
+            else context.getString(R.string.status_no_space)
     }
 
     private fun paused(request: TransferRequest, reason: TransferPause, status: SyncStatus?): Notification.Builder {
@@ -216,6 +239,7 @@ internal class TransferNotifications(private val context: Context) {
         private const val DOWNLOAD_BACKGROUND_FINISHED_ID = 718
         const val UPDATE_WAITING_ID = 719
         private const val UPDATE_BACKGROUND_FINISHED_ID = 720
+        private const val NOT_SYNCED_ID = 721
 
         fun resultId(kind: SyncKind): Int = when (kind) {
             SyncKind.SYNC -> SYNC_RESULT_ID

@@ -1,9 +1,11 @@
 package app.avoska.engine
 
 import android.util.Log
+import app.avoska.backup.IdentityStore
 import app.avoska.backup.PendingRestore
 import app.avoska.diagnostics.DiagnosticLog
 import app.avoska.diagnostics.DiagnosticText
+import app.avoska.diagnostics.LogNotice
 import app.avoska.open.MimeTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -11,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancelChildren
@@ -44,6 +47,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -63,7 +67,17 @@ internal class RestSyncEngine(
     private val selection: SelectionStore,
     private val cache: StatusCache,
     private val catalogue: Catalogue,
-    private val networkBlock: StateFlow<SyncNetworkBlock?>,
+    /** What may transfer on the current network, as it changes. */
+    private val decisions: StateFlow<Decision> = MutableStateFlow(Decision.ANYWHERE),
+    /**
+     * The decision for a run of a kind (null: the visible app's session) from the current levels,
+     * network, links and one-time permissions, read at the moment of each call.
+     */
+    private val decide: (SyncKind?) -> Decision = { decisions.value },
+    /** Allows [classes] once on the current network, for the Sync that starts next. Empty: none. */
+    private val allowOnce: (Set<TransferClass>) -> Unit = {},
+    /** Allows changes on the current network until the returned release; see [SyncEngine.holdChanges]. */
+    private val changesHold: () -> () -> Unit = { {} },
     transferHost: TransferHost,
     userHolds: UserHolds = UserHoldInMemory(),
     /** The bridge's network options as saved; a session starts with them once no transfer holds it. */
@@ -76,18 +90,25 @@ internal class RestSyncEngine(
     /** The engine publishes here how Syncthing reaches its connected devices. */
     private val peerLinks: MutableStateFlow<PeerLinks> = MutableStateFlow(PeerLinks.UNKNOWN),
     /**
-     * The network setting's demand on a Sync now, read from the current inputs at each decision:
-     * whether it is blocked, and the network a local-only session is bound to.
+     * The engine publishes here what its last probe heard before a run, while no session ran;
+     * cleared when a session starts, whose links then tell.
      */
-    private val syncPolicy: (SyncKind) -> SyncPolicy = { SyncPolicy(blocked = networkBlock.value != null) },
-    /** Emits when an input of [syncPolicy] changes, so waiting and running transfers check it again. */
-    private val policyChanges: Flow<Any?> = networkBlock,
+    private val localFound: MutableStateFlow<LocalFound?> = MutableStateFlow(null),
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     /** The queue of changes from the phone and its outbox, beside the library. */
     private val changes: PhoneChanges = PhoneChanges(File(home.parentFile, "changes.json"), File(home.parentFile, "outbox")),
-    /** A restore or import whose computers and folders a refresh adds once its local part is applied. */
+    /**
+     * A restore: its identity goes in before Syncthing starts, and a refresh adds its computers and
+     * folders once its local part is applied.
+     */
     private val pendingRestore: PendingRestore? = null,
+    /** The identity of a restore was not valid, so the phone keeps its own. */
+    private val identityRefused: () -> Unit = {},
+    /** Whether Android says that the storage is low. */
+    private val storageLow: () -> Boolean = { false },
+    /** Receives what computers ask of the user at the end of each run, before its Syncthing stops. */
+    private val requestsRead: suspend (OpenRequests) -> Unit = {},
 ) : SyncEngine {
     private data class Live(
         val running: Boolean = false,
@@ -100,10 +121,13 @@ internal class RestSyncEngine(
         val failedAccepts: Set<String> = emptySet(),
         val indexedFolders: Set<String> = emptySet(),
         val folderConnections: Map<String, TimeMark> = emptyMap(),
+        /** Computers with a connection when last asked, also one that they are about to refuse; see [confirmed]. */
         val connected: Set<String> = emptySet(),
         /** Null until Syncthing's device statistics are first read; then only they count. */
         val lastSeen: Map<String, Instant>? = null,
         val pendingDevices: List<PendingDevice> = emptyList(),
+        /** The names computers gave themselves when they connected, by ID. */
+        val ownNames: Map<String, String> = emptyMap(),
         val locallyDiscovered: Set<String> = emptySet(),
         val offers: List<FolderOffer> = emptyList(),
         /** [offers] holds this session's read of Syncthing's pending folders. */
@@ -123,7 +147,34 @@ internal class RestSyncEngine(
         val listConfirmed: Map<String, Long> = emptyMap(),
         /** Direct addresses each computer last connected on ([knownAddresses]), dialed first at the next start. */
         val knownAddresses: Map<String, List<String>> = emptyMap(),
-    )
+        val approval: ApprovalWatch = ApprovalWatch(),
+        /** Syncthing dropped events, so one about a lost connection may never come: its next answer counts instead. */
+        val eventsMissed: Boolean = false,
+        val remoteFolders: RemoteFolders = RemoteFolders(),
+    ) {
+        /**
+         * With Syncthing's answer that only [answer] are connected, asked for in the state [asked]:
+         * after lost events a computer that is gone counts as disconnected. Events since then are
+         * newer than the answer; each brings another one, which decides.
+         */
+        fun afterMissedEvents(asked: Live, answer: Set<String>): Live {
+            if (!asked.eventsMissed || encryption.connected != asked.encryption.connected || indexActivity != asked.indexActivity) return this
+            val gone = (encryption.connected + indexActivity.keys - answer).map { SyncthingEvent("DeviceDisconnected", it) }
+            return copy(
+                eventsMissed = false,
+                indexActivity = indexActivityAfterEvents(indexActivity, gone, 0),
+                encryption = encryption.reduce(gone),
+                remoteFolders = remoteFolders.reduce(gone),
+            )
+        }
+
+        /**
+         * Connected computers that sent their cluster configuration. Syncthing also reports, for about
+         * a second at each dial, a connection to a computer that has not accepted the phone. Events
+         * count too: the next answer can wait for a long list to be read.
+         */
+        val confirmed: Set<String> get() = if (running) (connected + encryption.connected) intersect indexActivity.keys else emptySet()
+    }
 
     /** One folder's global tree and local copies, as last read. */
     private data class FolderData(
@@ -139,7 +190,12 @@ internal class RestSyncEngine(
 
     private val cached = cache.load()
     private var lastCached = cached
+    private var appVisible = false
+    private var playerOnly = false
+    /** A screen that shows more than a video is on the display: the app's own session runs. */
     private val visible = MutableStateFlow(false)
+    /** The screens left while no run held the session, and none took it since. */
+    @Volatile private var leftWithoutRun = false
     private val offline = MutableStateFlow(false)
     private val restart = MutableStateFlow(0)
     private val sessionIdle = MutableStateFlow(true)
@@ -149,10 +205,11 @@ internal class RestSyncEngine(
      * the bridge until it ends. Tests that run a Syncthing of their own wait for it.
      */
     internal val noSession: StateFlow<Boolean> get() = sessionIdle
+
+    /** The selection and the catalogue are read, off the main thread, and [folders] shows the copies. */
     private val cataloguePublished = MutableStateFlow(false)
     private val live = MutableStateFlow(Live(
         deviceId = cached?.thisDeviceId.orEmpty(),
-        removing = selection.folderRemovals(),
         indexedFolders = cached?.indexedFolders.orEmpty(),
         syncedAt = cached?.folders.orEmpty().mapNotNull { f -> f.syncedAtMillis?.let { f.id to it } }.toMap(),
         lastSync = cached?.lastSyncMillis,
@@ -160,7 +217,22 @@ internal class RestSyncEngine(
         knownAddresses = cached?.knownAddresses.orEmpty(),
     ))
     private val folders = MutableStateFlow<Map<String, FolderData>>(emptyMap())
-    private val sessionHolds = SessionHolds(syncPolicy)
+
+    /** A folder's list as this session last read it whole; [againAt]: an event asks for the next read no earlier. */
+    private class FolderList(val index: RemoteIndex, val againAt: Long)
+
+    /**
+     * The lists of this session, under [catalogueLock]. A failed read drops the folder's, so the next
+     * one reads it whole.
+     */
+    private val lists = HashMap<String, FolderList>()
+    private var memoryShortUntil = Long.MIN_VALUE
+
+    /** Folders whose index may have changed since their list was read. */
+    private val stale: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val sessionHolds = SessionHolds(decide) { localFound.value }
+    /** Counts session starts, so a probe that a start interrupted leaves no result. */
+    private val sessionStarts = AtomicInteger()
     private val holds = sessionHolds.holds
     private val ready = MutableStateFlow(false)
 
@@ -203,8 +275,32 @@ internal class RestSyncEngine(
     private val holdLock = sessionHolds.lock
     private var reconnectPending = false
 
-    private fun reconnectAfterRemoval() = synchronized(holdLock) {
-        reconnectPending = true
+    /** The value of [restart] when the present session, or the time without one, began. */
+    @Volatile private var sessionRestart = 0
+
+    /** The running session is about to end: the next one reads what was written until now. */
+    private fun restarting() = sessionRestart != restart.value
+
+    /**
+     * This session tried to write a folder password. Syncthing gives a new one to a computer's first
+     * connection only and downloads through the others, which fail without it until the next session.
+     */
+    @Volatile private var passwordWritten = false
+
+    /**
+     * After a completed save, accept or recovery. Not after a failed one: Syncthing can hold the
+     * password without having it on disk, where the next session would not find it.
+     */
+    private fun restartForPassword() {
+        if (passwordWritten) restartWhenIdle()
+    }
+
+    /**
+     * A new session once no transfer holds this one. Ask after the write: one restart serves all
+     * writes made before the next session begins.
+     */
+    private fun restartWhenIdle() = synchronized(holdLock) {
+        if (!restarting()) reconnectPending = true
         reconnectIfIdle()
     }
 
@@ -232,31 +328,34 @@ internal class RestSyncEngine(
     @Volatile private var refreshRequests: Channel<Set<String>?>? = null
 
     val transfers: Transfers = Transfers(
-        transferBackend(), transferHost, userHolds, trace = trace, offerPending = ::offerUpdates,
+        transferBackend(), transferHost, userHolds, trace = trace, nowMillis = monotonicMillis, offerPending = ::offerUpdates,
     )
 
-    private val availability = combine(offline, networkBlock, removalFailed, network, appliedNetwork) { o, b, r, wanted, applied ->
-        Availability(o, b, r, wanted != applied)
-    }.combine(changes.changes) { a, queue -> a.copy(queuedChanges = queue.count { it.state == PhoneChange.State.QUEUED }) }
+    private val availability = combine(offline, decisions, removalFailed, network, appliedNetwork) { o, d, r, wanted, applied ->
+        Availability(o, d, r, wanted != applied)
+    }.combine(changes.changes) { a, queue -> a.copy(queued = queue.filter { it.state == PhoneChange.State.QUEUED }) }
+        .combine(cataloguePublished) { a, published -> a.copy(libraryRead = published) }
     override val status: StateFlow<EngineStatus> =
-        combine(live, folders, selection.rules, transfers.state, availability, ::buildStatus)
+        combine(live, folders, selection.rulesOnceRead, transfers.state, availability, ::buildStatus)
             .flowOn(Dispatchers.Default)
             .stateIn(scope, SharingStarted.Eagerly, buildStatus(
-                live.value, folders.value, selection.rules.value, transfers.state.value,
-                Availability(offline.value, networkBlock.value, removalFailed.value, false),
+                live.value, folders.value, emptyMap(), transfers.state.value,
+                Availability(offline.value, decisions.value, removalFailed.value, false),
             ))
 
     private data class Availability(
         val offline: Boolean,
-        val block: SyncNetworkBlock?,
+        val decision: Decision,
         val removalFailed: Boolean,
         val networkPending: Boolean,
-        val queuedChanges: Int = 0,
+        val queued: List<PhoneChange> = emptyList(),
+        val libraryRead: Boolean = false,
     )
 
     init {
         scope.launch(Dispatchers.IO) {
             catalogueLock.withLock {
+                live.update { it.copy(removing = it.removing + selection.folderRemovals()) }
                 for (id in selection.folderRemovals()) {
                     removalDone(id, "", removals.removeFolderData(id))
                 }
@@ -272,6 +371,10 @@ internal class RestSyncEngine(
                         }
                     }
                     .onFailure { Log.w(TAG, "finish interrupted removals", it) }
+                if (selection.lost.value) {
+                    DiagnosticLog.info("The list of files to keep on this phone could not be read; copies and partial downloads stay")
+                    selection.keepHeld(catalogue.held())
+                }
                 // Then changes a computer confirmed whose library update a stop interrupted.
                 if (!changes.intact) DiagnosticLog.info("The queue of changes from the phone could not be read; nothing in the library is removed")
                 // A copy a stop interrupted cannot go on: its source was another app's grant.
@@ -289,19 +392,27 @@ internal class RestSyncEngine(
             folders.value = buildFolders(live.value).associate { folder -> folder.id to catalogueData(folder.id) }
             cataloguePublished.value = true
             // A change of network servers or an explicit retry starts a new session.
-            combine(visible, offline, holds, appliedNetwork, held) { _, _, _, a, _ ->
+            // Without a hold the visible app runs the decision's session: local-only where the
+            // levels do not allow changes on this network (Q98: the stored list shows meanwhile).
+            val visibleMode = decisions.map { it.session }.distinctUntilChanged()
+            combine(visible, offline, holds, appliedNetwork, combine(held, visibleMode, ::Pair)) { _, _, _, a, _ ->
                 // Read together: a new hold with the mode from before it would start a normal
                 // session, which reaches out over mobile data, and then restart it local-only.
                 val (count, mode) = sessionHolds.current()
                 // The present values, in this order: combine can pair the app's opening with the
                 // value that offline had before it, which would start a session while offline.
                 val open = visible.value
-                trace.decideSession(open, offline.value, count, sessionNetworkOptions(a, mode))
+                trace.decideSession(open, offline.value, count, sessionNetworkOptions(a, mode, decide(null).session))
             }
                 .combine(restart) { options, attempt -> options to attempt }
-                .distinctUntilChanged().collectLatest { (options, _) ->
-                    // collectLatest starts this only once the previous session has fully stopped.
-                    if (options != null) {
+                .distinctUntilChanged().collectLatest { (options, attempt) ->
+                    // collectLatest starts this only once the previous session has fully stopped, so
+                    // here, and only here, no Syncthing runs or starts: also when none is to start.
+                    passwordWritten = false
+                    sessionRestart = attempt
+                    // None is to start: the failure of the last one says nothing about the next.
+                    if (options == null) live.update { it.copy(failure = null) }
+                    if (installPendingIdentity() && options != null) {
                         sessionIdle.value = false
                         try {
                             runSession(options)
@@ -316,24 +427,50 @@ internal class RestSyncEngine(
         if (trace !== EngineTrace.NONE) scope.launch { transfers.state.collect(trace::transfer) }
         scope.launch {
             var previous = emptySet<String>()
-            live.map { if (it.running) it.connected else emptySet() }.distinctUntilChanged().collect { connected ->
-                (connected - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} connected") }
-                (previous - connected).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} disconnected") }
+            live.map { it.confirmed }.distinctUntilChanged().collect { connected ->
+                (connected - previous).forEach { id ->
+                    val short = DiagnosticText.shortId(id)
+                    DiagnosticLog.info("Computer ${DiagnosticText.field(short)} connected", LogNotice(LogNotice.Kind.CONNECTED, device = short))
+                }
+                (previous - connected).forEach { id ->
+                    val short = DiagnosticText.shortId(id)
+                    DiagnosticLog.info("Computer ${DiagnosticText.field(short)} disconnected", LogNotice(LogNotice.Kind.DISCONNECTED, device = short))
+                }
                 previous = connected
             }
         }
-        scope.launch { peerLinks.collect { DiagnosticLog.info("Peer links: $it") } }
-        scope.launch { networkBlock.collect { transfers.wake(); offerUpdates() } }
-        scope.launch { policyChanges.collect { transfers.wake() } }
+        scope.launch { peerLinks.collect { DiagnosticLog.info("Peer links: $it", LogNotice.REPORT_ONLY) } }
+        // When each computer's cluster configuration arrived on its connection: a run waits for it.
+        scope.launch {
+            var previous = emptySet<String>()
+            live.map { it.indexActivity.keys }.distinctUntilChanged().collect { sent ->
+                (sent - previous).forEach { DiagnosticLog.info("Computer ${DiagnosticText.field(DiagnosticText.shortId(it))} sent its cluster configuration", LogNotice.REPORT_ONLY) }
+                previous = sent
+            }
+        }
+        scope.launch { decisions.collect { transfers.wake(); offerUpdates() } }
     }
 
     override fun setAppVisible(visible: Boolean) {
-        val opened = visible && !this.visible.value
-        this.visible.value = visible
+        val opened = visible && !appVisible
+        appVisible = visible
+        followScreens()
         if (opened) {
             transfers.appOpened()
             offerUpdates()
         }
+    }
+
+    override fun setPlayerOnly(only: Boolean) {
+        playerOnly = only
+        followScreens()
+    }
+
+    private fun followScreens() = synchronized(sessionHolds.lock) {
+        val shows = appVisible && !playerOnly
+        if (shows == visible.value) return@synchronized
+        leftWithoutRun = !shows && sessionHolds.holds.value == 0
+        visible.value = shows
     }
 
     override fun setOffline(offline: Boolean) {
@@ -404,8 +541,19 @@ internal class RestSyncEngine(
     private fun visibleFolder(id: String): Boolean =
         id !in selection.folderRemovals() && buildFolders(live.value).any { it.id == id }
 
-    /** Whether anything is selected for the device: otherwise a background run has nothing to fetch. */
-    internal fun hasSelection(): Boolean = selection.rules.value.values.any { rules -> rules.values.any { it } }
+    /** Whether a background run has something to do: files selected for the phone, or a change to send. */
+    internal fun hasBackgroundWork(): Boolean =
+        selection.rules.value.values.any { rules -> rules.values.any { it } } ||
+            changes.changes.value.any(::automatic)
+
+    /** Whether an automatic run has a deletion to send. */
+    val deletionWaits: Flow<Boolean> = combine(changes.changes, live) { _, _ -> deletionWaitsNow() }.distinctUntilChanged()
+
+    fun deletionWaitsNow(): Boolean = changes.changes.value.any { it.kind == PhoneChange.Kind.DELETE && automatic(it) }
+
+    /** An automatic run sends [change] to the folder's computers; one that failed too often waits for a Sync by the user. */
+    private fun automatic(change: PhoneChange) = change.state == PhoneChange.State.QUEUED &&
+        change.failures < Transfers.MAX_CHANGE_FAILURES && changesAllowed(change.folderId)
 
     override fun setKeep(ref: FileRef, keep: Boolean): Boolean {
         if (!visibleFolder(ref.folderId)) return false
@@ -562,6 +710,13 @@ internal class RestSyncEngine(
     }
 
     override fun startSync(): Boolean = transfers.request(TransferRequest(SyncKind.SYNC))
+
+    override fun holdChanges(): () -> Unit = changesHold()
+
+    override fun syncOnce(classes: Set<TransferClass>): Boolean {
+        allowOnce(classes)
+        return startSync().also { if (!it) allowOnce(emptySet()) }
+    }
     override fun pauseSync(): Boolean = transfers.pause()
     override fun resumeSync(): Boolean = transfers.resume()
     override fun stopSync(): Boolean = transfers.stop()
@@ -615,7 +770,7 @@ internal class RestSyncEngine(
             val reconnect = configLock.withLock {
                 removeJournalledFolder(folderId, api.value.takeUnless { offline.value })
             }
-            if (reconnect) reconnectAfterRemoval()
+            if (reconnect) restartWhenIdle()
         }
         return true
     }
@@ -630,6 +785,7 @@ internal class RestSyncEngine(
             catalogueLock.withLock {
                 check(removals.removeFolderData(id)) { "Could not delete local folder data" }
                 folders.update { it - id }
+                lists.remove(id)
             }
             if (rest == null) {
                 removalDone(id, "", true)
@@ -741,6 +897,36 @@ internal class RestSyncEngine(
         true
     }
 
+    override suspend fun renameDevice(deviceId: String, name: String): Boolean = writeDeviceSetting("rename device") { rest ->
+        if (deviceId == live.value.deviceId || readConfig(rest).devices.none { it.id == deviceId }) return@writeDeviceSetting false
+        // Syncthing itself fills an empty name, but only at the next connection.
+        val saved = computerName(name).ifEmpty { live.value.ownNames[deviceId].orEmpty() }
+        rest.patch("rest", "config", "devices", deviceId, body = JsonObject(mapOf("name" to JsonPrimitive(saved))))
+        live.update { current ->
+            current.copy(config = current.config?.let { config ->
+                config.copy(devices = config.devices.map { if (it.id == deviceId) it.copy(name = saved) else it })
+            })
+        }
+        true
+    }
+
+    /** A failed read tells nothing, so what was notified stays as it is. */
+    private suspend fun readRequests(rest: RestApi) = try {
+        requestsRead(withContext(Dispatchers.IO) {
+            openRequests(
+                readConfig(rest),
+                parsePendingDevices(rest.get("rest", "cluster", "pending", "devices")),
+                parsePendingFolders(rest.get("rest", "cluster", "pending", "folders")),
+                selection.removedFolders(),
+            )
+        })
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "read requests", e)
+        DiagnosticLog.error("reading requests", e)
+    }
+
     private suspend fun writeDeviceSetting(action: String, write: (RestApi) -> Boolean): Boolean {
         val rest = api.value?.takeUnless { offline.value } ?: return false
         return withContext(Dispatchers.IO) {
@@ -843,13 +1029,25 @@ internal class RestSyncEngine(
     override suspend fun acceptFolderAutomatically(offer: FolderOffer): AutomaticFolderAcceptResult =
         acceptFolder(offer, password = null, automatic = true)
 
-    private suspend fun acceptFolder(offer: FolderOffer, password: String?, automatic: Boolean) = withContext(Dispatchers.IO) {
+    private suspend fun acceptFolder(offer: FolderOffer, password: String?, automatic: Boolean): AutomaticFolderAcceptResult {
+        while (true) {
+            // An automatic accept does not wait: the next session's refresh offers the folder again.
+            val session = if (automatic) api.value else awaitConfigSession().first
+            withContext(Dispatchers.IO) { acceptFolder(session, offer, password, automatic) }?.let { return it }
+        }
+    }
+
+    /** Null when [session] ended before the accept began. */
+    private suspend fun acceptFolder(
+        session: RestApi?, offer: FolderOffer, password: String?, automatic: Boolean,
+    ): AutomaticFolderAcceptResult? {
         var reconnect = false
         val result = configLock.withLock {
             val changed = AutomaticFolderAcceptResult.OfferChanged(live.value.offerRefresh)
             val unavailable = if (automatic) changed else AutomaticFolderAcceptResult.Failed
-            val current = api.value ?: return@withLock unavailable
+            val current = session ?: return@withLock unavailable
             if (offline.value) return@withLock unavailable
+            if (current !== api.value) return@withLock null
             try {
                 reconnect = recoverFolderRemovals(current)
                 if (offer.folderId in selection.folderRemovals()) return@withLock unavailable
@@ -869,8 +1067,11 @@ internal class RestSyncEngine(
                     val boundary = current.latestEventId()
                     live.update { it.copy(removedThisSession = it.removedThisSession + (offer.folderId to boundary)) }
                 }
-                if (share == null) addShare(current, before, offer, password)
+                if (share == null && !password.isNullOrEmpty()) passwordWritten = true
+                if (share == null) addFolderShare(current, offer, dataRoot, password) { readConfig(current) }
                 else acceptExistingShare(current, before, share, acceptInterrupted(share, offer.deviceId))
+                // The accept is done, whether or not the read below succeeds.
+                restartForPassword()
                 val config = readConfig(current)
                 val accepted = config.folders.any {
                     it.id == offer.folderId && offer.deviceId in it.deviceIds && (share != null || !it.paused)
@@ -884,63 +1085,39 @@ internal class RestSyncEngine(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "accept folder failed", e)
-                DiagnosticLog.error("accepting a folder", e)
+                DiagnosticLog.error("accepting a folder", e, LogNotice.reason(e)?.let {
+                    LogNotice(LogNotice.Kind.FOLDER_NOT_ADDED, reason = it, folder = offer.folderId, device = DiagnosticText.shortId(offer.deviceId))
+                })
                 AutomaticFolderAcceptResult.Failed
             } finally {
                 refreshRequests?.trySend(null)
             }
         }
-        if (reconnect) reconnectAfterRemoval()
-        result
+        if (reconnect) restartWhenIdle()
+        return result
     }
 
     private fun stillEligible(api: RestApi, config: ConfigSnapshot, offer: FolderOffer): Boolean {
-        if (config.folders.isNotEmpty() || offer.folderId in selection.removedFolders()) return false
-        if (config.devices.none { it.id == offer.deviceId && !it.untrusted }) return false
-        if (offer.deviceId !in parseConnectedDevices(api.get("rest", "system", "connections"))) return false
-        val offers = parsePendingFolders(api.get("rest", "cluster", "pending", "folders"))
-        return !offer.remoteEncrypted && !offer.receiveEncrypted && offers.singleOrNull { it.deviceId == offer.deviceId } == offer
-    }
-
-    /** Creates the folder, or adds the offering computer to a folder that others share. */
-    private fun addShare(api: RestApi, configBefore: ConfigSnapshot, offer: FolderOffer, password: String?) {
-        var before = configBefore
-        before.folders.firstOrNull { it.id == offer.folderId && needsAcceptRecovery(it) }?.let {
-            finishFolderAccept(api, before, it)
-            before = readConfig(api)
-        }
-        val existing = before.folders.firstOrNull { it.id == offer.folderId }
-        if (existing == null) {
-            val dir = File(dataRoot, folderDirName(offer.folderId))
-            acceptNewFolder(api, offer, dir, password)
-            return
-        }
-
-        // The target share gets its password in this write. A saved pause lets recovery
-        // finish the trust change if the response or the process is lost.
-        val pauseForTrust = !password.isNullOrEmpty() && !existing.paused &&
-            isManagedFolder(existing) &&
-            canMarkUntrusted(before.copy(folders = before.folders - existing), offer.deviceId)
-        if (pauseForTrust) savePendingFolderAccept(File(existing.path), offer.deviceId)
-        writeFolderDevice(api, offer.folderId, offer.deviceId, password, pauseForTrust)
-        val config = readConfig(api)
-        val folder = config.folders.firstOrNull { it.id == offer.folderId && offer.deviceId in it.deviceIds }
-            ?: throw IOException("the accepted folder is missing from the config")
-        if (folder.paused && isManagedFolder(folder)) {
-            finishFolderAccept(api, config, folder)
-        } else {
-            reconcileAcceptedFolderTrust(api, config, folder, offer.deviceId)
+        // A connection to a computer that is about to refuse the phone does not count.
+        val connected = parseConnectedDevices(api.get("rest", "system", "connections")) intersect live.value.indexActivity.keys
+        val pending = parsePendingFolders(api.get("rest", "cluster", "pending", "folders"))
+        return automaticAcceptAllowed(config, pending, connected, offer, selection.removedFolders(), dataRoot) { id ->
+            inUse(id, selection.rules.value[id].orEmpty(), catalogue.entries(id).isNotEmpty())
         }
     }
+
+    /** Something in the folder is selected, on the phone, or queued from the phone. */
+    private fun inUse(folderId: String, rules: Map<String, Boolean>, hasCopies: Boolean): Boolean =
+        hasCopies || true in rules.values || changes.guarded(folderId)?.isEmpty() != true
 
     override fun setFolderPassword(folderId: String, deviceId: String, password: String): Deferred<Boolean> {
         val key = folderId to deviceId
         val write = scope.async(start = CoroutineStart.LAZY) {
             runCommand("set folder password") { api ->
-                if (!writeFolderDevice(api, folderId, deviceId, password, requireExistingShare = true)) {
+                if (!writeFolderDevice(api, folderId, deviceId, password, requireExistingShare = true) { passwordWritten = true }) {
                     api.patch("rest", "config", "folders", folderId, body = JsonObject(emptyMap()))
                 }
-            }
+            }.also { saved -> if (saved) restartForPassword() }
         }
         synchronized(passwordWrites) { passwordWrites[key] = write }
         write.invokeOnCompletion {
@@ -948,6 +1125,20 @@ internal class RestSyncEngine(
         }
         write.start()
         return write
+    }
+
+    override suspend fun folderPasswords(): Map<String, Map<String, String>>? = withContext(Dispatchers.IO) {
+        val rest = api.value?.takeUnless { offline.value } ?: return@withContext null
+        configLock.withLock {
+            try {
+                parseFolderPasswords(rest.get("rest", "config")) - selection.folderRemovals()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "read folder passwords: ${DiagnosticText.reason(e)}")
+                null
+            }
+        }
     }
 
     override fun activeFolderPasswordWrite(folderId: String, deviceId: String): Deferred<Boolean>? =
@@ -987,38 +1178,32 @@ internal class RestSyncEngine(
             }
         }
 
-    /**
-     * Shares [folderId] with [deviceId], with [password] in the same write. The device's trust is
-     * left as it is, as in stock Syncthing: a password on the folder's device entry is enough to
-     * receive from a device that holds the folder encrypted.
-     */
-    private fun writeFolderDevice(
-        api: RestApi,
-        folderId: String,
-        deviceId: String,
-        password: String?,
-        pauseForTrust: Boolean = false,
-        requireExistingShare: Boolean = false,
-    ): Boolean {
-        val folder = api.get("rest", "config", "folders", folderId)
-        val patch = folderDevicesPatch(folder, deviceId, password, requireExistingShare)
-        val changed = patch["devices"] != folder.jsonObject["devices"]
-        if (!changed && !pauseForTrust) return false
-        val body = if (pauseForTrust) JsonObject(patch + ("paused" to JsonPrimitive(true))) else patch
-        api.patch("rest", "config", "folders", folderId, body = body)
-        return true
-    }
-
     override fun ignoreFolder(offer: FolderOffer) = command("ignore folder") { api ->
         val device = api.get("rest", "config", "devices", offer.deviceId)
         api.patch("rest", "config", "devices", offer.deviceId, body = ignoreFolderPatch(device, offer, Instant.now()))
+        refreshRequests?.trySend(null)
     }
+
+    /** A computer names its folders once per connection, and Syncthing keeps no list of ignored ones: hence a new session. */
+    override suspend fun stopIgnoringFolder(deviceId: String, folderId: String): Boolean = writeDeviceSetting("stop ignoring a folder") { rest ->
+        val patch = stopIgnoringFolderPatch(rest.get("rest", "config", "devices", deviceId), folderId)
+        if (patch != null) rest.patch("rest", "config", "devices", deviceId, body = patch)
+        live.update { current ->
+            current.copy(config = current.config?.let { config ->
+                config.copy(devices = config.devices.map { d ->
+                    if (d.id == deviceId) d.copy(ignoredFolders = d.ignoredFolders.filter { it.id != folderId }) else d
+                })
+            })
+        }
+        true
+    }.also { saved -> if (saved) restartWhenIdle() }
 
     /**
      * Runs a pairing command in the current Syncthing session, or queues it until the next one
      * (Syncthing still starting, or offline mode): commands are never dropped silently. A command
      * cut off by the session's end runs again in the next one; the commands are idempotent, and they
-     * run one at a time ([configLock]), each reading the config afresh. Queued
+     * run one at a time ([configLock]), each reading the config afresh. One fails when Syncthing
+     * did not start or stopped by itself: nothing starts it again until the user does. Queued
      * commands are lost if the process dies first.
      */
     private fun command(name: String, block: (RestApi) -> Unit) {
@@ -1026,9 +1211,17 @@ internal class RestSyncEngine(
     }
 
     private suspend fun runCommand(name: String, block: (RestApi) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        var ended: RestApi? = null
         while (true) {
             if (api.value == null) Log.i(TAG, "$name: waiting for Syncthing to run")
-            val current = api.filterNotNull().first()
+            val (current, _) = combine(api, offline, live) { rest, disabled, state ->
+                rest.takeIf { it !== ended } to (!disabled && state.failure != null)
+            }.first { (rest, failed) -> rest != null || failed }
+            if (current == null) {
+                Log.w(TAG, "$name failed: Syncthing does not run")
+                DiagnosticLog.info("Error: $name: Syncthing does not run")
+                return@withContext false
+            }
             try {
                 configLock.withLock { block(current) }
                 break
@@ -1040,7 +1233,7 @@ internal class RestSyncEngine(
                     return@withContext false
                 }
                 Log.i(TAG, "$name: session ended, retrying in the next one")
-                api.first { it !== current }
+                ended = current
             } finally {
                 refreshRequests?.trySend(null)
             }
@@ -1048,17 +1241,55 @@ internal class RestSyncEngine(
         true
     }
 
+    /** Between sessions: gives Syncthing the identity of a restore. False when it must not start without it. */
+    private fun installPendingIdentity(): Boolean {
+        val restore = pendingRestore ?: return true
+        return try {
+            IdentityStore(home, restore).installPending(process) { id ->
+                if (id == null) {
+                    DiagnosticLog.info("The device ID in the backup is not valid; the phone keeps its own")
+                    identityRefused()
+                } else {
+                    DiagnosticLog.info("The device ID from the backup is installed")
+                    live.update { it.withOwnId(id) }
+                    if (!saveCache()) throw IOException("the status was not saved")
+                }
+                live.update { it.copy(failure = null) }
+            }
+            true
+        } catch (e: Exception) {
+            // Neither the log nor the status says more: the record holds a private key.
+            Log.e(TAG, "the device ID was not installed: ${DiagnosticText.reason(e)}")
+            DiagnosticLog.error("installing the device ID", e)
+            live.update { it.copy(running = false, failure = "the device ID was not installed") }
+            false
+        }
+    }
+
+    /** The phone under another [id]: the previous one is nobody's computer. */
+    private fun Live.withOwnId(id: String): Live {
+        val others = setOf(deviceId, id)
+        return copy(deviceId = id, config = config?.let { c ->
+            c.copy(
+                devices = c.devices.filterNot { it.id in others },
+                folders = c.folders.map { it.copy(deviceIds = it.deviceIds - others, passwordDevices = it.passwordDevices - others) },
+            )
+        })
+    }
+
     /** One Syncthing run, from start until the coroutine is cancelled (app hidden or offline mode). */
     private suspend fun runSession(networkJson: String) {
         val t0 = System.nanoTime()
         ready.value = false
         sessionNetwork.value = networkJson
-        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), removedThisSession = emptyMap()) }
+        live.update { it.copy(failure = null, listed = null, encryption = EncryptionWatch(), approval = ApprovalWatch(), eventsMissed = false, removedThisSession = emptyMap()) }
+        sessionStarts.incrementAndGet()
+        localFound.value = null
         val session = try {
             process.start(home, networkJson, deviceName)
         } catch (e: Exception) {
             Log.e(TAG, "Syncthing did not start", e)
-            DiagnosticLog.error(if (held.value?.subnets == null) "engine start" else "engine start on the phone's hotspot", e)
+            DiagnosticLog.error("engine start", e)
             live.update { it.copy(running = false, failure = e.message ?: e.toString()) }
             return
         }
@@ -1073,6 +1304,7 @@ internal class RestSyncEngine(
                 indexActivity = emptyMap())
         }
         verified = emptySet()
+        catalogueLock.withLock { lists.clear() }
         restoreFailureLogged = false
         refreshRequests = requests
         api.value = rest
@@ -1093,6 +1325,7 @@ internal class RestSyncEngine(
                     }
                 }
                 requests.send(null)
+                var later: Job? = null
                 for (first in requests) {
                     // Events come in bursts; one refresh covers a burst. null means everything.
                     delay(REFRESH_DELAY_MILLIS)
@@ -1106,6 +1339,18 @@ internal class RestSyncEngine(
                     if (!refresh(rest, changed)) {
                         delay(RETRY_MILLIS)
                         requests.trySend(if (live.value.listed == true) changed else emptySet())
+                    } else if (live.value.let { l -> l.remoteFolders.askAgain(l.config?.folders.orEmpty().associate { it.id to it.deviceIds }) }) {
+                        launch {
+                            delay(RETRY_MILLIS)
+                            requests.trySend(emptySet())
+                        }
+                    }
+                    later?.cancel()
+                    nextListRead()?.let { millis ->
+                        later = launch {
+                            delay(millis)
+                            requests.trySend(emptySet())
+                        }
                     }
                 }
                 // The channel closes only when Syncthing stopped by itself.
@@ -1123,7 +1368,12 @@ internal class RestSyncEngine(
                     if (process.isRunning()) catalogueLock.withLock {
                         val known = live.value.config?.folders.orEmpty().filterNot { it.id in selection.folderRemovals() }
                         val updates = known.mapNotNull { folder -> readFolder(folder, cleanup = true)?.let { folder.id to it } }
+                        // One line for all of them, without their names.
+                        catalogue.takeRemoved().takeIf { it > 0 }?.let {
+                            DiagnosticLog.info("Deleted or renamed on a computer, so removed from this phone: $it ${if (it == 1) "file" else "files"}")
+                        }
                         folders.update { (it + updates) - selection.folderRemovals() }
+                        lists.clear()
                         for (folder in known) {
                             removals.sweep(folder.id) { names ->
                                 process.globalFiles(folder.id, names).filter { it.state == IndexState.DELETED }.map { it.name }.toSet()
@@ -1133,15 +1383,21 @@ internal class RestSyncEngine(
                 } catch (e: Exception) {
                     Log.w(TAG, "reconcile before stop", e)
                 }
+                // A choice made just before is in no refresh yet; an automatic run then carries it. Not after a
+                // run: one that failed, such as on a full phone, would start the next at once.
+                if (leftWithoutRun) offerUpdates()
                 forgetFailedAddresses(rest)
                 confirmLists(emptySet())
                 val apiAddress = session.apiAddress
                 process.stop()
                 Log.i(TAG, "Syncthing stopped in ${millisSince(t1)} ms")
+                // Only after a change whose end failed: the bridge tried already, and the log says if it could not.
+                bringMovedFilesBack(process, home)
                 trace.stopped(apiAddress)
                 live.update {
                     it.copy(running = false, listed = null, connected = emptySet(), offers = emptyList(), offersRead = false,
-                        folderConnections = emptyMap(), indexActivity = emptyMap(),
+                        folderConnections = emptyMap(), indexActivity = emptyMap(), approval = ApprovalWatch(),
+                        remoteFolders = RemoteFolders(),
                         encryption = it.encryption.copy(connected = emptySet()))
                 }
                 peerLinks.value = PeerLinks.UNKNOWN
@@ -1163,6 +1419,11 @@ internal class RestSyncEngine(
                         current.copy(
                             indexActivity = indexActivityAfterEvents(current.indexActivity, batch.peerEvents, received),
                             encryption = current.encryption.reduce(batch.peerEvents),
+                            approval = current.approval.reduce(batch.peerEvents),
+                            remoteFolders = current.remoteFolders.reduce(batch.peerEvents),
+                            ownNames = current.ownNames + batch.peerEvents.mapNotNull { event ->
+                                event.device?.let { id -> event.deviceName?.let { id to computerName(it) } }
+                            },
                             indexedFolders = current.indexedFolders + batch.remoteIndexes.filter { (folder, eventId) ->
                                 folder !in current.removing && eventId > (current.removedThisSession[folder] ?: 0L)
                             }.keys,
@@ -1181,7 +1442,10 @@ internal class RestSyncEngine(
                 if (batch.discoveredDevices.isNotEmpty()) {
                     live.update { it.copy(locallyDiscovered = it.locallyDiscovered + batch.discoveredDevices) }
                 }
-                if (batch.count > 0) requests.send(if (batch.configChanged) null else batch.changedFolders)
+                stale += batch.changedFolders
+                if (batch.missed) live.update { it.copy(eventsMissed = true) }
+                // An event that never came could be about anything.
+                if (batch.missed || batch.configChanged) requests.send(null) else if (batch.count > 0) requests.send(emptySet())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1200,15 +1464,37 @@ internal class RestSyncEngine(
         }
     }
 
-    /** Reads devices, connections and offers, then the file lists of [changed] folders (null: all). */
+    /** Asks Syncthing which connected computers do not share a folder or have paused it; [folders] by ID, each with its computers. */
+    private fun readRemoteFolders(rest: RestApi, folders: Map<String, List<String>>) {
+        for (question in live.value.remoteFolders.questions(folders)) {
+            val answers = question.folders.mapNotNull { folder ->
+                try {
+                    val query = mapOf("folder" to folder, "device" to question.device)
+                    folder to parseRemoteFolder(rest.get("rest", "db", "completion", query = query))
+                } catch (e: IOException) {
+                    // The folder does not run yet, or the computer left: asked again, see RemoteFolders.askAgain.
+                    Log.w(TAG, "read remote folder: ${DiagnosticText.reason(e)}")
+                    null
+                }
+            }
+            live.update { it.copy(remoteFolders = it.remoteFolders.with(question, answers.toMap())) }
+        }
+    }
+
+    /**
+     * Reads devices, connections and offers, then brings the folders up to date whose index changed
+     * and the [changed] ones, whose selection or copies did. Null: all, and the index of each is
+     * compared now, whether an event about it came or not.
+     */
     private suspend fun refresh(rest: RestApi, changed: Set<String>?): Boolean = withContext(Dispatchers.IO) {
         var reconnect = false
         if (changed == null) verified = emptySet()
         try {
             val complete = configLock.withLock {
                 if (live.value.listed == null) reconnect = recoverFolderRemovals(rest)
-                restorePending(rest)
+                if (restorePending(rest)) reconnect = true
                 val config = readConfig(rest)
+                val asked = live.value
                 val connectionsJson = rest.get("rest", "system", "connections")
                 val connections = parseConnections(connectionsJson)
                 val connected = connections.keys
@@ -1226,7 +1512,8 @@ internal class RestSyncEngine(
                 val folderPeers = config.folders.associate { it.id to it.deviceIds }
                 // Remembered addresses of absent computers lose those whose dial failed since, also when the process is killed later.
                 val failed = if (lastSeen != null && live.value.knownAddresses.keys.any { it !in connected }) failedDials(rest) else null
-                live.update { current ->
+                live.update { latest ->
+                    val current = latest.afterMissedEvents(asked, connected)
                     current.copy(
                         config = config,
                         connected = connected,
@@ -1243,6 +1530,7 @@ internal class RestSyncEngine(
                     )
                 }
                 saveCache()
+                readRemoteFolders(rest, folderPeers)
                 val failedAccepts = resumeInterruptedAccepts(rest, config)
                 live.update { it.copy(failedAccepts = failedAccepts) }
                 val known = config.folders.associateBy { it.id }
@@ -1251,10 +1539,13 @@ internal class RestSyncEngine(
                     val current = folders.value
                     val removing = selection.folderRemovals()
                     val requested = known.values.filter {
-                        it.id !in removing && (firstPass || changed == null || it.id in changed || current[it.id]?.listing == null)
+                        it.id !in removing && (firstPass || changed == null || it.id in changed || current[it.id]?.listing == null || readDue(it.id))
                     }
-                    val updates = requested.mapNotNull { f -> readFolder(f)?.let { f.id to it } }.toMap()
-                    verified = verified - requested.map { it.id }.toSet() + updates.keys
+                    lists.keys.retainAll(known.keys)
+                    // A list whose next read waits is not the current one.
+                    val waiting = if (changed == null) emptySet() else stale.filterNotTo(hashSetOf(), ::readDue)
+                    val updates = requested.mapNotNull { f -> readFolder(f, now = changed == null)?.let { f.id to it } }.toMap()
+                    verified = verified - requested.map { it.id }.toSet() + updates.keys - waiting
                     folders.update { data -> (data.filterKeys { it in known } + updates) - selection.folderRemovals() }
                     requested.size == updates.size
                 }
@@ -1279,37 +1570,41 @@ internal class RestSyncEngine(
             DiagnosticLog.error("refresh", e)
             false
         } finally {
-            if (reconnect) reconnectAfterRemoval()
+            if (reconnect) restartWhenIdle()
         }
     }
 
     /**
-     * Adds the computers and folders of a pending restore whose local part is applied, then clears
-     * it. A failure keeps it for the next refresh. Called with configLock held.
+     * Adds the computers and folders of a pending restore whose identity is installed and whose local
+     * part is applied, then clears it. A failure keeps it for the next refresh. True once it restored folder passwords.
+     * Called with configLock held.
      */
-    private fun restorePending(rest: RestApi) {
-        val pending = pendingRestore ?: return
+    private fun restorePending(rest: RestApi): Boolean {
+        val pending = pendingRestore ?: return false
         try {
-            val result = restorePending(rest, pending, live.value.deviceId, dataRoot, selection.folderRemovals()) ?: return
+            val result = restorePending(rest, pending, live.value.deviceId, dataRoot, selection.folderRemovals()) ?: return false
             restoreFailureLogged = false
             Log.i(TAG, "restore: added ${result.computers} computers and ${result.folders} folders")
             DiagnosticLog.info("Restored ${result.computers} computers and ${result.folders} folders")
+            return result.passwords
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "restore: ${e.message}")
+            // Syncthing's answer can quote what it was sent, a folder password included.
+            Log.w(TAG, "restore: ${DiagnosticText.reason(e)}")
             // Refreshes retry it; the event log gets the first failure of each session.
             if (!restoreFailureLogged) DiagnosticLog.error("restoring computers and folders", e)
             restoreFailureLogged = true
+            return false
         }
     }
 
     /** Under configLock; reset when a session starts. */
     private var restoreFailureLogged = false
 
-    /** Lets the next refresh add a restore that was just saved. */
+    /** Takes up a restore that was just saved: its identity in a new session, the rest in a refresh. */
     internal fun restoreSaved() {
-        refreshRequests?.trySend(null)
+        if (pendingRestore?.read()?.secrets?.identity != null) restartWhenIdle() else refreshRequests?.trySend(null)
     }
 
     /** Adds the growth of Syncthing's connection byte counters since the last reading. */
@@ -1325,10 +1620,11 @@ internal class RestSyncEngine(
 
     /** Finishes interrupted accepts and reports which folders need another recovery attempt. */
     private fun resumeInterruptedAccepts(rest: RestApi, config: ConfigSnapshot): Set<String> = buildSet {
-        config.folders.filter { it.id !in selection.folderRemovals() && needsAcceptRecovery(it) }.forEach { f ->
+        config.folders.filter { it.id !in selection.folderRemovals() && needsAcceptRecovery(it, dataRoot) }.forEach { f ->
             Log.i(TAG, "folder ${f.id}: finishing an interrupted accept")
             try {
                 finishFolderAccept(rest, config, f)
+                restartForPassword()
             } catch (e: IOException) {
                 add(f.id)
                 Log.w(TAG, "folder ${f.id}: could not finish the accept: ${e.message}")
@@ -1336,39 +1632,85 @@ internal class RestSyncEngine(
         }
     }
 
-    private fun needsAcceptRecovery(folder: ConfigFolder): Boolean =
-        isManagedFolder(folder) && (folder.paused || hasPendingFolderAccept(folder))
-
     private fun acceptInterrupted(folder: ConfigFolder, deviceId: String): Boolean =
-        isManagedFolder(folder) && isAcceptInterrupted(folder, deviceId)
+        isManagedFolder(folder, dataRoot) && isAcceptInterrupted(folder, deviceId)
 
-    private fun isManagedFolder(folder: ConfigFolder): Boolean =
-        File(folder.path).absoluteFile.parentFile == dataRoot.absoluteFile
+    /** An event about [id]'s index came, and its list may be read again. */
+    private fun readDue(id: String) = id in stale && lists[id]?.let { it.againAt <= monotonicMillis() } != false
 
-    /** Called with catalogueLock held. Index errors leave held copies intact. */
-    private fun readFolder(folder: ConfigFolder, cleanup: Boolean = false): FolderData? = try {
+    /** Milliseconds until the next list that waits for its read, or null when none waits. */
+    private suspend fun nextListRead(): Long? = catalogueLock.withLock {
+        lists.filterKeys { it in stale }.values.minOfOrNull { it.againAt }?.let { (it - monotonicMillis()).coerceAtLeast(1) }
+    }
+
+    /** The list of [id] at the present state of the index, read only when that changed. Throws when it cannot be read whole. */
+    private fun currentList(id: String): RemoteIndex {
+        // An event from now on marks the folder again.
+        stale -= id
+        val index = process.readIndex(id, lists[id]?.index?.revision)?.also { trace.folderTreeRead(it.entries.size) }
+            ?: lists.getValue(id).index
+        lists[id] = FolderList(index, againAt = 0)
+        return index
+    }
+
+    /** Asks for the list of [id] at the next refresh, without the wait of an event. Called with catalogueLock held. */
+    private fun readSoon(id: String) {
+        stale += id
+        lists[id]?.let { lists[id] = FolderList(it.index, againAt = 0) }
+    }
+
+    /**
+     * Brings [folder] up to date with its index, the catalogue and the selection. Called with
+     * catalogueLock held. A list that is not whole changes nothing: the held copies and what the
+     * screen shows stay. Without [now], an index that no event is about is not asked, and an event
+     * waits after a slow read ([listWait]).
+     */
+    private fun readFolder(folder: ConfigFolder, now: Boolean = false, cleanup: Boolean = false): FolderData? = try {
         val id = folder.id
+        if (!cleanup && monotonicMillis() < memoryShortUntil) return null
+        val start = monotonicMillis()
+        trace.folderReadStarted()
         val indexReceived = id in live.value.indexedFolders
-        // Shutdown can run after Android has restricted the app's network access.
-        val tree = process.globalTree(id)
-            .filter { catalogue.localPath(FileRef(id, it.path)) != null }
+        val known = lists[id]
+        // The end of a session reads no list only to end: one without a copy to delete does not need it.
+        val read = if (cleanup) false else known == null || now || readDue(id)
+        val inLibrary = catalogue.libraryNames(id)
+        fun usable(index: RemoteIndex) = index.entries.filter { inLibrary(it.path) }.let { if (it.size == index.entries.size) index.entries else it }
+        var tree = usable(if (read) currentList(id) else known?.index ?: RemoteIndex("", emptyList()))
         val active = transfers.state.value.active.filter { it.folderId == id }.map { it.path }.toSet()
-        val result = reconcileFolder(id, tree, active, catalogue, selection, cleanup, changes.guarded(id)) { names -> process.globalFiles(id, names) }
+        val result = reconcileFolder(id, tree, active, catalogue, selection, cleanup, changes.guarded(id),
+            current = { usable(currentList(id)).also { tree = it } }) { names -> process.globalFiles(id, names) }
         trace.reconciled(id, result.moves.size, result.pending.size)
         val current = catalogue.entries(id)
-        val visibleTree = tree.filterNot { it.path in result.tombstones }.toMutableList()
-        val listed = visibleTree.mapTo(hashSetOf()) { it.path }
-        current.values.filter { it.name !in listed && it.name !in result.tombstones }.forEach { entry ->
-            visibleTree.add(RemoteEntry(entry.name, false, entry.size, entry.modifiedMillis))
-        }
-        FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.pending,
+        // Of the names in the list only those the phone knows matter here.
+        val listed = if (current.isEmpty() && result.tombstones.isEmpty()) emptySet()
+            else tree.mapNotNullTo(hashSetOf()) { entry -> entry.path.takeIf { it in current || it in result.tombstones } }
+        val added = current.values.filter { it.name !in listed && it.name !in result.tombstones }
+        val visibleTree = if (added.isEmpty() && result.tombstones.none { it in listed }) tree
+            else tree.filterNot { it.path in result.tombstones } + added.map { RemoteEntry(it.name, false, it.size, it.modifiedMillis) }
+        if (read) lists[id]?.let { lists[id] = FolderList(it.index, monotonicMillis().let { end -> end + listWait(end - start) }) }
+        // Without a list of this session there is none to show.
+        if (lists[id] == null) null
+        else FolderData(visibleTree, result.local.filterKeys { it in current }, current, result.pending,
             readStagedBytes(id), listing = listingForBrowse(indexReceived, tree))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Log.w(TAG, "folder ${folder.id}: $e")
-        DiagnosticLog.error("folder index read", e)
-        null
+        listFailed(folder.id, e)
+    } catch (e: OutOfMemoryError) {
+        // What the read held is free again: the app goes on with the list it shows.
+        memoryShortUntil = monotonicMillis() + MEMORY_WAIT_MILLIS
+        listFailed(folder.id, e)
+    } finally {
+        trace.folderReadEnded()
+    }
+
+    private fun listFailed(id: String, error: Throwable): FolderData? {
+        lists.remove(id)
+        stale += id
+        Log.w(TAG, "folder $id: $error")
+        DiagnosticLog.error("folder index read", error as? Exception ?: IOException("out of memory"))
+        return null
     }
 
     /**
@@ -1379,11 +1721,16 @@ internal class RestSyncEngine(
     private fun offerUpdates(reachableBefore: Set<String> = emptySet()) {
         val reachable = reachableFolders() + reachableBefore
         if (!offline.value && reachable.isNotEmpty()) {
-            val queued = changes.changes.value.filter { it.state == PhoneChange.State.QUEUED && it.failures < Transfers.MAX_CHANGE_FAILURES }
+            // Only what a run could carry on this network now: a large file waiting for Wi-Fi is no work.
+            val decision = decide(SyncKind.UPDATE)
+            val queued = changes.changes.value.filter { automatic(it) && classOf(it, decision.largeBytes) in decision.classes }
                 .map { it.folderId }
+            // For a waiting deletion the run would start on low storage, and download nothing.
+            val downloads = !(deletionWaitsNow() && storageLow())
             transfers.offerUpdates(
-                folders.value.filter { (id, data) -> id in reachable && data.pending.isNotEmpty() }.keys +
-                    queued.filter { it in reachable },
+                folders.value.filter { (id, data) ->
+                    downloads && id in reachable && data.pending.any { decision.classOf(it.sizeBytes) in decision.classes }
+                }.keys + queued.filter { it in reachable },
             )
         }
     }
@@ -1394,6 +1741,14 @@ internal class RestSyncEngine(
     private fun reachableFolders(): Set<String> {
         val connected = connectedDevices()
         return live.value.config?.folders.orEmpty().filter { it.deviceIds.any(connected::contains) }.map { it.id }.toSet()
+    }
+
+    /**
+     * The folders a connected computer confirmed its list of, on its current connection. A computer
+     * that still holds dead connections of this phone accepts a new one without sending its list.
+     */
+    private fun confirmedFolders(): Set<String> = live.value.let { l ->
+        l.config?.folders.orEmpty().filter { folder -> folder.deviceIds.any { it in l.indexActivity } }.map { it.id }.toSet()
     }
 
     private fun plannedFiles(request: TransferRequest, data: Map<String, FolderData>): List<TransferFile> =
@@ -1434,6 +1789,8 @@ internal class RestSyncEngine(
             sessionHolds.gate(request.kind, offline.value)
 
         override fun freeBytes() = freeSpace()
+        /** An automatic run starts on low storage only for a deletion, which frees some. */
+        override fun mayDownload(request: TransferRequest) = request.kind != SyncKind.UPDATE || !storageLow()
         // Called under the transfers' lock: no index read, a folder read resolves the content.
         override fun select(ref: FileRef) {
             selection.select(ref.folderId, ref.path, content = null)
@@ -1444,6 +1801,7 @@ internal class RestSyncEngine(
         override fun connected() = connectedDevices().isNotEmpty()
         override fun reachable(): Set<String> = reachableFolders()
         override fun indexesCurrent(): Boolean = indexesQuiet(live.value.indexActivity, monotonicMillis())
+        override fun listConfirmed(): Boolean = live.value.indexActivity.isNotEmpty()
         override fun alive() = process.isRunning()
         override fun report(error: Exception) {
             Log.w(TAG, "transfer operation", error)
@@ -1454,18 +1812,71 @@ internal class RestSyncEngine(
             return if (ready.value) neededBytes(plannedFiles(request, data), data) else 0L
         }
 
-        override suspend fun acquire(request: TransferRequest, taken: () -> Unit) {
-            sessionHolds.take(request.kind, taken)
+        override suspend fun probe(request: TransferRequest) {
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD || offline.value) return
+            // A session's own links tell while it runs, and the probe needs Syncthing's port.
+            if (!sessionIdle.value || holds.value > 0 || visible.value) return
+            val key = decide(request.kind).networkKey
+            val l = live.value
+            val ids = (l.config?.devices?.map { it.id } ?: cached?.devices.orEmpty().map { it.id }).filter { it != l.deviceId }
+            if (key == null || ids.isEmpty()) {
+                localFound.value = null
+                return
+            }
+            val t0 = monotonicMillis()
+            val starts = sessionStarts.get()
+            val heard = withContext(Dispatchers.IO) {
+                try {
+                    process.probeLocal(ids, PROBE_MILLIS)
+                } catch (e: Exception) {
+                    // A session started meanwhile, or the port is taken: the run goes on per levels.
+                    DiagnosticLog.info("Local probe: ${e.message ?: e}", LogNotice.REPORT_ONLY)
+                    null
+                }
+            } ?: return
+            // A session that started meanwhile stopped the probe: what it heard so far is stale.
+            if (sessionStarts.get() != starts) return
+            val subnets = heard.values.flatten().distinct()
+            localFound.value = if (subnets.isEmpty()) null else LocalFound(key, subnets)
+            DiagnosticLog.info("Local probe: ${heard.size} of ${ids.size} computers in ${monotonicMillis() - t0} ms", LogNotice.REPORT_ONLY)
+        }
+
+        override fun passes(request: TransferRequest): List<Pass> =
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD) listOf(Pass(SessionMode.INTERNET, TransferClass.entries.toSet()))
+            else requestPasses(decide(request.kind).passes, request)
+
+        override fun allowed(request: TransferRequest, mode: SessionMode): Set<TransferClass> =
+            if (request.kind == SyncKind.SINGLE_DOWNLOAD) TransferClass.entries.toSet()
+            else (if (mode == SessionMode.LOCAL) TransferClass.entries.toSet() else decide(request.kind).internet) intersect request.classes
+
+        override fun classOf(size: Long): TransferClass = decide(null).classOf(size)
+
+        override fun allConfirmed(): Boolean {
+            val ids = live.value.config?.folders.orEmpty().map { it.id }
+            val confirmed = confirmedFolders()
+            return ids.isNotEmpty() && ids.all { it in confirmed && it in verified }
+        }
+
+        override suspend fun acquire(request: TransferRequest, mode: SessionMode, taken: () -> Unit) {
+            sessionHolds.take(request.kind, mode) {
+                leftWithoutRun = false
+                taken()
+            }
             // Ready only counts for a session with the applied options and mode: one about to
-            // restart for new options is not used.
-            combine(ready, live, offline, sessionNetwork, appliedNetwork) { loaded, session, disabled, running, applied ->
-                (loaded && running == sessionNetworkOptions(applied, held.value)) || session.failure != null || disabled
+            // restart is not used. The present values, ready last: combine can pair the ready of
+            // the previous session with the next one. The hold keeps new restarts away.
+            combine(ready, live, offline, sessionNetwork, appliedNetwork) { _, session, disabled, _, applied ->
+                (!restarting() && sessionNetwork.value == sessionNetworkOptions(applied, held.value, decide(null).session) &&
+                    ready.value) || session.failure != null || disabled
             }.first { it }
             check(ready.value) { "Syncthing could not start" }
         }
 
         override suspend fun release() {
-            api.value?.let { countDataUsed(it) }
+            api.value?.let {
+                readRequests(it)
+                countDataUsed(it)
+            }
             sessionHolds.drop {
                 applyNetwork()
                 reconnectIfIdle()
@@ -1514,6 +1925,11 @@ internal class RestSyncEngine(
                 DiagnosticLog.info(
                     "Download published: ${DiagnosticText.file(file.name, file.bytesTotal)}, " +
                         "blocks reused=${file.blocksReused}, fetched=${file.blocksFetched}",
+                    LogNotice(
+                        LogNotice.Kind.DOWNLOADED,
+                        if (MimeTypes.isVideo(file.name)) LogNotice.Subject.VIDEO else LogNotice.Subject.DOCUMENT,
+                        amount = file.bytesTotal,
+                    ),
                 )
                 trace.published(file.name, file.blocksReused, file.blocksFetched)
                 true
@@ -1524,16 +1940,18 @@ internal class RestSyncEngine(
             catalogueLock.withLock { removals.discardUnkept(folderId) }
         }
 
-        override suspend fun flush() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.flush() } }
+        override suspend fun saveCompleted() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.saveAdded() } }
+        override suspend fun flush() = withContext(Dispatchers.IO) { catalogueLock.withLock { catalogue.save() } }
 
         override suspend fun finish(request: TransferRequest): Boolean = withContext(Dispatchers.IO) {
-            // A folder is synced when a peer of it is connected, its list was read for this run and
-            // nothing selected is left to fetch.
+            // A folder is synced when a connected peer of it confirmed its list, the list was read for
+            // this run and nothing selected is left to fetch; its changes are done with only large files left.
             val now = wallClock()
-            val connected = reachableFolders()
-            val synced = folders.value.filter { (id, data) ->
-                id in connected && id in verified && data.listing != null && data.pending.isEmpty()
-            }.keys
+            val confirmed = confirmedFolders()
+            val decision = decide(request.kind)
+            val read = folders.value.filter { (id, data) -> id in confirmed && id in verified && data.listing != null }
+            val synced = read.filter { (_, data) -> data.pending.isEmpty() }.keys
+            val changesDone = read.any { (_, data) -> data.pending.none { decision.classOf(it.sizeBytes) == TransferClass.CHANGES } }
             if (synced.isNotEmpty()) {
                 // The refresh writes the cache under the same lock.
                 configLock.withLock {
@@ -1541,7 +1959,7 @@ internal class RestSyncEngine(
                     saveCache()
                 }
             }
-            synced.isNotEmpty()
+            changesDone
         }
 
         override suspend fun synced() = withContext(Dispatchers.IO) {
@@ -1557,14 +1975,36 @@ internal class RestSyncEngine(
 
         override suspend fun startChange(change: PhoneChange): String = withContext(Dispatchers.IO) {
             catalogueLock.withLock {
-                val current = checkNotNull(changes.get(change.id)) { "The change was cancelled" }
+                var current = checkNotNull(changes.get(change.id)) { "The change was cancelled" }
                 check(current.state == PhoneChange.State.QUEUED && current.folderId !in selection.folderRemovals())
+                if (PhoneChanges.unsendable(current)) {
+                    // An attempt of release 0.8.0 can have deleted the old name on the computers. The phone's
+                    // copy is then the only one, so it goes under a conflict name; otherwise the user cancels.
+                    if (!current.attempted || !deletedEverywhere(current)) throw UnsendableChange()
+                    val name = PhoneChanges.conflictName(checkNotNull(current.from), wallClock(), live.value.deviceId.take(7))
+                    check(changes.update(current.id) { it.copy(to = name) }) { "Could not rename the change" }
+                    current = current.copy(to = name)
+                }
+                current = withoutFilesGoneMeanwhile(current) ?: throw ChangeDone()
                 // Each file's content: the outbox copy of a new file, otherwise the library copy.
                 val sources = current.moves.map { (from) -> catalogue.localPath(FileRef(current.folderId, from)) }
                     .ifEmpty { listOf(changes.outboxFile(current.id)) }
                 check(sources.all { it?.isFile == true }) { "The file of the change is missing" }
+                // A deletion moves the files. After a kill they come back, and only their rows say what they are.
+                if (current.kind == PhoneChange.Kind.DELETE) {
+                    try {
+                        catalogue.saveRows(current.folderId, current.moves.map { it.first })
+                    } catch (e: IOException) {
+                        throw RowNotSaved(e)
+                    }
+                }
                 // From here computers may get the change, so a cancel checks the index first.
-                if (!current.attempted) check(changes.update(current.id) { it.copy(attempted = true) }) { "Could not record the attempt" }
+                // Its result carries the phone's current ID, which a restore can replace before the next attempt.
+                val phoneIds = (current.phoneIds + live.value.deviceId).distinct()
+                if (!current.attempted || phoneIds != current.phoneIds) {
+                    check(changes.update(current.id) { it.copy(attempted = true, phoneIds = phoneIds) }) { "Could not record the attempt" }
+                    current = current.copy(attempted = true, phoneIds = phoneIds)
+                }
                 process.startChange(current.folderId, current, sources.map { checkNotNull(it) }).also { runningChange = current.id }
             }
         }
@@ -1588,7 +2028,7 @@ internal class RestSyncEngine(
     override val phoneChanges: StateFlow<List<PhoneChange>> get() = changes.changes
 
     override fun renameFile(folderId: String, from: String, to: String): ChangeRefusal? =
-        queueChange(PhoneChange("", folderId, PhoneChange.Kind.RENAME, from = from, to = to))
+        queueChange(PhoneChange("", folderId, PhoneChange.Kind.RENAME, from = from, to = PhoneChanges.composed(to)))
 
     override fun deleteEverywhere(folderId: String, path: String): ChangeRefusal? =
         queueChange(PhoneChange("", folderId, PhoneChange.Kind.DELETE, from = path))
@@ -1596,7 +2036,9 @@ internal class RestSyncEngine(
     private val copyProgress = MutableStateFlow<Map<String, CopyProgress>>(emptyMap())
     override val copies: StateFlow<Map<String, CopyProgress>> get() = copyProgress
 
-    override fun newFileRefusal(folderId: String, path: String): ChangeRefusal? {
+    override fun newFileRefusal(folderId: String, path: String): ChangeRefusal? = refusal(folderId, PhoneChanges.composed(path))
+
+    private fun refusal(folderId: String, path: String): ChangeRefusal? {
         if (!visibleFolder(folderId) || offline.value || !changesAllowed(folderId)) return ChangeRefusal.UNAVAILABLE
         PhoneChanges.destinationProblem(path)?.let { return it }
         if (nameTaken(folderId, path, except = null)) return ChangeRefusal.NAME_TAKEN
@@ -1611,7 +2053,7 @@ internal class RestSyncEngine(
         val queued = catalogueLock.withLock {
             val folded = files.map { PhoneChanges.foldCase(it.path) }
             val refusals = files.mapIndexed { i, file ->
-                newFileRefusal(folderId, file.path)
+                refusal(folderId, file.path)
                     ?: ChangeRefusal.NAME_TAKEN.takeIf { folded.indexOf(folded[i]) != i }
             }.toMutableList()
             val known = files.sumOf { it.size ?: 0L }
@@ -1783,6 +2225,42 @@ internal class RestSyncEngine(
         }
     }
 
+    private fun deletedEverywhere(entry: PhoneChange): Boolean =
+        entry.kind == PhoneChange.Kind.RENAME && process.globalFiles(entry.folderId, entry.moves.map { it.first }).any { it.state == IndexState.DELETED }
+
+    /**
+     * Called under [catalogueLock]: an attempt at a deletion has its files in Syncthing's folder for
+     * a moment, where Syncthing takes a computer's own deletion or its newer file. After a kill then
+     * nothing is left to send of a deleted file: it leaves [entry], which ends, for null, when no
+     * other is left. A newer file ends the whole of it, as without the kill.
+     */
+    private fun withoutFilesGoneMeanwhile(entry: PhoneChange): PhoneChange? {
+        if (entry.kind != PhoneChange.Kind.DELETE || !entry.attempted) return entry
+        val missing = entry.moves.map { it.first }.filter { catalogue.localPath(FileRef(entry.folderId, it))?.isFile != true }
+        if (missing.isEmpty()) return entry
+        val states = process.globalFiles(entry.folderId, missing)
+        if (states.any { it.state == IndexState.FILE }) {
+            recordChange(entry, ChangeProgress("refused", reason = "changed-before-switch"))
+            return null
+        }
+        val gone = states.filter { it.state == IndexState.DELETED }.map { it.name }.toSet()
+        val left = entry.moves.map { it.first } - gone
+        val now = when {
+            gone.isEmpty() -> return entry
+            left.isEmpty() -> entry.copy(state = PhoneChange.State.CONFIRMED)
+            else -> entry.copy(files = entry.files.filter { "${entry.from}/$it" in left })
+        }
+        check(changes.update(entry.id) { now }) { "Could not record a deletion by a computer" }
+        if (left.isNotEmpty()) return now
+        DiagnosticLog.info("Change from the phone ended: a computer had deleted the file too")
+        finishConfirmed(now)
+        return null
+    }
+
+    override val selectionLost: StateFlow<Boolean> get() = selection.lostOnceRead
+
+    override suspend fun confirmSelection(): Boolean = withContext(Dispatchers.IO) { selection.confirm() }
+
     override val changeQueueReadable: StateFlow<Boolean> get() = changes.readable
 
     override suspend fun resetChanges(): Boolean = withContext(Dispatchers.IO) {
@@ -1798,6 +2276,7 @@ internal class RestSyncEngine(
         catalogueLock.withLock {
             runningChange = null
             recordChange(change, progress)
+            readSoon(change.folderId)
         }
         refreshRequests?.trySend(setOf(change.folderId))
         Unit
@@ -1833,12 +2312,17 @@ internal class RestSyncEngine(
                             to = PhoneChanges.conflictName(to, wallClock(), live.value.deviceId.take(7)), size = held[from]?.size ?: 0)
                     }
                     changes.replace(entry.id, again)
+                    val dropped = when {
+                        progress.reason == "folder-changed" -> LogNotice.Reason.FOLDER_CHANGED
+                        progress.state == "refused" -> LogNotice.Reason.FILE_CHANGED
+                        else -> LogNotice.Reason.NEWER_CHANGE
+                    }
                     DiagnosticLog.info(when {
                         again.isNotEmpty() -> "A computer's files took new names of a folder changed on the phone; they are sent under conflict names"
                         progress.reason == "folder-changed" -> "Change from the phone dropped: the folder changed on a computer first ($kind)"
                         progress.state == "refused" -> "Change from the phone dropped: a file of the folder changed on a computer first ($kind)"
                         else -> "Change from the phone dropped: a newer change on a computer won ($kind of a folder)"
-                    })
+                    }, LogNotice.dropped(entry, dropped).takeIf { again.isEmpty() })
                 }
                 entry.kind == PhoneChange.Kind.RENAME && !progress.partial &&
                     entry.from in progress.mine && entry.to !in progress.mine -> {
@@ -1846,13 +2330,13 @@ internal class RestSyncEngine(
                     // was not recorded, but a computer's newer file took the new one: the phone's
                     // copy is the only one left, so it goes under a conflict name.
                     val name = PhoneChanges.conflictName(checkNotNull(entry.to), wallClock(), live.value.deviceId.take(7))
-                    changes.update(entry.id) { it.copy(to = name) }
+                    changes.update(entry.id) { it.copy(to = name, failures = 0, problem = null) }
                     DiagnosticLog.info("A computer's file took the new name of a file renamed on the phone; it is sent under a conflict name")
                 }
                 entry.kind == PhoneChange.Kind.NEW -> {
                     // A computer's newer file took the name: the phone's file goes under a conflict name.
                     val name = PhoneChanges.conflictName(checkNotNull(entry.to), wallClock(), live.value.deviceId.take(7))
-                    changes.update(entry.id) { it.copy(to = name) }
+                    changes.update(entry.id) { it.copy(to = name, failures = 0, problem = null) }
                     DiagnosticLog.info("A computer's file took the name of a file added on the phone; it is sent under a conflict name")
                 }
                 else -> {
@@ -1861,13 +2345,21 @@ internal class RestSyncEngine(
                         progress.partial -> "Renamed on the computers, but an edit there kept the old name too"
                         progress.state == "refused" -> "Change from the phone dropped: the file changed on a computer first ($kind)"
                         else -> "Change from the phone dropped: a newer change on a computer won ($kind)"
-                    })
+                    }, LogNotice.dropped(entry, if (progress.state == "refused") LogNotice.Reason.FILE_CHANGED else LogNotice.Reason.NEWER_CHANGE)
+                        .takeUnless { progress.partial })
                 }
             }
             "cancelled" -> Unit
             else -> {
-                changes.update(entry.id) { it.copy(failures = it.failures + 1) }
-                DiagnosticLog.info("Change from the phone not sent ($kind): ${progress.reason.ifEmpty { progress.error }}")
+                val problem = ChangeProblem.of(progress)
+                changes.update(entry.id) { it.copy(failures = it.failures + 1, problem = problem) }
+                // The bridge's error can hold the path of a file.
+                if (progress.reason.isEmpty()) Log.w(TAG, "change not sent: ${progress.error}")
+                DiagnosticLog.info(
+                    "Change from the phone not sent ($kind): ${progress.reason.ifEmpty { "unexpected error" }}" +
+                        progress.cause.takeIf { it.isNotEmpty() }?.let { ", $it" }.orEmpty(),
+                    LogNotice.notSent(entry, problem),
+                )
             }
         }
     }
@@ -1889,7 +2381,7 @@ internal class RestSyncEngine(
                 // The folder's rules move with it, and it stays kept at its new place.
                 selection.moveTree(folderId, checkNotNull(entry.from), checkNotNull(entry.to))
                 val results = entry.results.associateBy { it.name }
-                for ((from, to) in entry.moves) catalogue.moveLocal(folderId, from, checkNotNull(results[to]) { "No result for a moved file" }, selection)
+                catalogue.moveLocal(folderId, entry.moves.map { (from, to) -> from to checkNotNull(results[to]) { "No result for a moved file" } }, selection)
             }
             entry.kind == PhoneChange.Kind.NEW -> {
                 val result = checkNotNull(entry.result)
@@ -1999,7 +2491,11 @@ internal class RestSyncEngine(
                 }
             }
         }
-        refreshRequests?.trySend(folderId?.let(::setOf))
+        suspend fun readNow() {
+            if (folderId != null) catalogueLock.withLock { readSoon(folderId) }
+            refreshRequests?.trySend(folderId?.let(::setOf))
+        }
+        readNow()
         var settled = false
         while (!settled) {
             val l = live.value
@@ -2008,6 +2504,8 @@ internal class RestSyncEngine(
             settled = listSettled(l.indexActivity, peers, monotonicMillis(), LIST_QUIET_MILLIS)
             if (!settled) delay(LIST_POLL_MILLIS)
         }
+        // What arrived meanwhile does not wait for its turn.
+        if (folderId?.let { it in stale } ?: stale.isNotEmpty()) readNow()
         true
     } ?: false
 
@@ -2016,7 +2514,7 @@ internal class RestSyncEngine(
         val l = live.value
         val next = CachedStatus(
             l.deviceId,
-            buildDevices(l).map { it.copy(connected = false) },
+            buildDevices(l).map { it.copy(connected = false, awaitingApproval = false) },
             // Whole minutes, which is what the screen shows: a connected computer writes once a minute.
             buildFolders(l).map { f -> f.copy(listCurrent = false, listConfirmedMillis = f.listConfirmedMillis?.let { it - it % 60_000 }) },
             ownName(l),
@@ -2043,12 +2541,14 @@ internal class RestSyncEngine(
             Device(
                 it.id,
                 it.name.ifBlank { null },
-                connected = l.running && it.id in l.connected,
+                connected = it.id in l.confirmed,
                 untrusted = it.untrusted,
                 password = l.encryption.problems[it.id],
                 introducer = it.introducer,
                 introducedBy = it.introducedBy,
                 lastSeen = lastSeenOf(l.lastSeen, it.id, cached?.devices?.firstOrNull { cached -> cached.id == it.id }?.lastSeen),
+                awaitingApproval = it.id in l.approval.awaiting,
+                ignoredFolders = it.ignoredFolders,
             )
         }
     } ?: cached?.devices.orEmpty()
@@ -2062,18 +2562,25 @@ internal class RestSyncEngine(
                 syncedAtMillis = l.syncedAt[folder.id],
                 listConfirmedMillis = l.listConfirmed[folder.id],
                 listCurrent = l.running && folder.deviceIds.any { it in l.indexActivity },
+                notSharedBy = l.remoteFolders.computers(folder.id, RemoteFolder.NOT_SHARED),
+                pausedOn = l.remoteFolders.computers(folder.id, RemoteFolder.PAUSED),
+                sharingUnknown = l.remoteFolders.unknown(folder.id),
             )
         }
 
     private fun buildStatus(
         l: Live,
         allData: Map<String, FolderData>,
-        rules: Map<String, Map<String, Boolean>>,
+        allRules: Map<String, Map<String, Boolean>>,
         state: TransferState,
         availability: Availability,
     ): EngineStatus {
-        val (offline, block, removalFailed, networkPending) = availability
-        val data = allData - l.removing
+        val (offline, decision, removalFailed, networkPending) = availability
+        val waits = decision.waits
+        val read = availability.libraryRead
+        // Both were filled before the library counted as read, but their own updates can come after.
+        val data = (if (read && allData.isEmpty()) folders.value else allData) - l.removing
+        val rules = if (read && allRules.isEmpty()) selection.rules.value else allRules
         val devices = buildDevices(l)
         val connected = devices.count { it.connected }
         val views = data.map { (id, d) -> folderView(id, d, rules[id].orEmpty(), state) }
@@ -2088,7 +2595,8 @@ internal class RestSyncEngine(
                 else -> ListSource.STARTING
             },
             folderConnections = l.folderConnections,
-            hasSelectionOrCopies = rules.values.any { true in it.values } || data.values.any { it.local.isNotEmpty() },
+            libraryRead = read,
+            hasSelectionOrCopies = !read || rules.values.any { true in it.values } || data.values.any { it.local.isNotEmpty() },
             connection = when {
                 offline -> Connection.Disabled
                 l.failure != null -> Connection.Failed(l.failure)
@@ -2098,32 +2606,47 @@ internal class RestSyncEngine(
                 else -> Connection.NoDevice
             },
             devices = devices,
-            folders = buildFolders(l),
+            folders = buildFolders(l).map { folder ->
+                folder.copy(inUse = !read || inUse(folder.id, rules[folder.id].orEmpty(),
+                    data[folder.id]?.local?.isNotEmpty() ?: catalogue.entries(folder.id).isNotEmpty()))
+            },
             pendingDevices = if (l.running && !offline) l.pendingDevices.filterNot { pending -> devices.any { it.id == pending.id } } else emptyList(),
             pendingOffers = if (l.running) l.offers.filterNot { it.folderId in l.removing } else emptyList(),
             offersRead = l.running && l.offersRead,
             offerRefresh = l.offerRefresh,
-            removedFolders = selection.removedFolders(),
+            removedFolders = if (read) selection.removedFolders() else emptySet(),
             removingFolders = l.removing,
             sync = state.status,
             failure = state.failure,
             pendingBytes = views.sumOf { it.pendingBytes },
             onDeviceBytes = views.sumOf { it.onDeviceBytes },
             freeBytes = freeSpace(),
-            syncNetworkAllowed = block == null,
             spaceRequired = neededBytes(pending, data),
             hasPendingFiles = pending.isNotEmpty(),
-            networkBlock = block,
+            networkWaits = waits,
             removalFailed = removalFailed,
             networkPending = networkPending,
             lastSyncMillis = l.lastSync,
-            queuedChanges = availability.queuedChanges,
+            queuedChanges = availability.queued.size,
+            failedChanges = availability.queued.count { it.failures > 0 },
+            waitingBytes = pending.filter { decision.classOf(it.size) in waits }.sumOf { it.size },
+            waitingChanges = availability.queued.count { classOf(it, decision.largeBytes) in waits },
+            waitingSendBytes = availability.queued
+                .filter { it.kind == PhoneChange.Kind.NEW && classOf(it, decision.largeBytes) in waits }.sumOf { it.size },
+            network = decision.network,
+            onWifi = decision.onWifi,
+            settling = l.running && !l.settled,
         )
     }
 
     private companion object {
         const val TAG = "AvoskaEngine"
         const val SETTLE_MILLIS = 15_000L
+        /**
+         * How long a probe listens: a computer that hears its announcement answers at once, one that
+         * misses it announces itself every 30 s.
+         */
+        const val PROBE_MILLIS = 10_000L
         /** How long a pull to refresh waits for a computer's index. */
         const val LIST_REFRESH_MILLIS = 30_000L
         /** A computer's index exchange counts as done for a pull to refresh after this long without news. */
@@ -2131,6 +2654,13 @@ internal class RestSyncEngine(
         const val LIST_POLL_MILLIS = 250L
         const val REFRESH_DELAY_MILLIS = 250L
         const val RETRY_MILLIS = 1_000L
+
+        /** How long an event about the index waits after a read of [millis], so that reads take a tenth of the time. */
+        fun listWait(millis: Long) = (9 * millis).coerceAtMost(LIST_WAIT_MILLIS)
+        const val LIST_WAIT_MILLIS = 60_000L
+
+        /** How long no list is read after a read ran out of memory. */
+        const val MEMORY_WAIT_MILLIS = 30_000L
         const val DATA_USAGE_MILLIS = 10 * 60_000L
         const val COPY_BUFFER = 256 * 1024
         const val COPY_PROGRESS_MILLIS = 200L

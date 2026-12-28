@@ -5,8 +5,11 @@ enum class PasswordCheck {
     WRONG, REQUIRED, NOT_ENCRYPTED, POSSIBLE,
 }
 
-/** An event about a computer from Syncthing's default subscription. */
-data class SyncthingEvent(val type: String, val device: String? = null, val text: String? = null)
+/**
+ * An event about a computer from Syncthing's default subscription; [deviceName] is the name the
+ * computer said when it connected, which it tells only to devices it knows.
+ */
+data class SyncthingEvent(val type: String, val device: String? = null, val text: String? = null, val deviceName: String? = null)
 
 /**
  * A recognized Failure can follow a confirmation on the same connection. Failures without a

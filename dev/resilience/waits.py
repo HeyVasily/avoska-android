@@ -132,6 +132,18 @@ def observing():
     return bool(_polls)
 
 
+def explain(read):
+    """The answer of a read outside a wait, and the failures it recorded, as text."""
+    failures = []
+    _polls.append((failures, {}))
+    try:
+        answer = read()
+    finally:
+        _polls.pop()
+    return answer, "; ".join(
+        error["reason"] + (f" ({error['stderr']})" if error.get("stderr") else "") for error in failures)
+
+
 def delay_between_actions(seconds):
     """Inject pacing outside the wait budget."""
     if _deadlines:
@@ -142,7 +154,8 @@ def delay_between_actions(seconds):
 def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False, operation="", sensitive=False,
         clean_stderr=False):
     """Runs a command with a wall-clock timeout. Returns (returncode, stdout); a timeout or a
-    missing program gives returncode None, which observers read as unknown. Sensitive commands
+    missing program gives returncode None, which observers read as unknown. So does stderr output
+    with `clean_stderr`, beside the stdout that came with it. Sensitive commands
     keep their error category and exit status as diagnostics."""
     if sensitive:
         _remember_stderr(args, None)
@@ -165,7 +178,7 @@ def run(args, timeout=DEFAULT_TIMEOUT, stdin=None, binary=False, operation="", s
         _remember_stderr(args, p.stderr)
     if clean_stderr and p.stderr:
         failure(args, "command wrote to stderr", operation)
-        return None, b"" if binary else ""
+        return None, p.stdout if binary else p.stdout.decode("utf-8", "replace")
     if p.returncode != 0:
         failure(args, f"exit code {p.returncode}", operation)
     out = p.stdout if binary else p.stdout.decode("utf-8", "replace")

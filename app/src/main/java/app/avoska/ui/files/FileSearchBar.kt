@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.ImeAction
 import app.avoska.R
+import app.avoska.Sort
 import app.avoska.SortOrder
 
 /** The top bar while searching: close, the search field with Clear, and the sort menu. */
@@ -98,16 +99,16 @@ internal fun SearchAction(onClick: () -> Unit) {
     }
 }
 
-/** The sort menu's order, whether it is open, and its callbacks. */
+/** The sort menu's present sort, whether it is open, and its callbacks. */
 internal class SortMenuState(
-    val sort: SortOrder,
+    val sort: Sort,
     val open: Boolean,
     val onOpen: () -> Unit,
     val onDismiss: () -> Unit,
     val onSelect: (SortOrder) -> Unit,
 )
 
-/** A top bar button with the sort orders in a menu, the chosen one checked. */
+/** A top bar button with the sort orders in a menu, the chosen one with an arrow for its direction. */
 @Composable
 internal fun SortMenu(state: SortMenuState) {
     Box {
@@ -129,12 +130,12 @@ internal fun SortMenu(state: SortMenuState) {
                 DropdownMenuItem(
                     text = { Text(stringResource(sortLabel(order))) },
                     onClick = { state.onSelect(order) },
-                    modifier = Modifier.semantics { selected = order == state.sort },
+                    modifier = Modifier.semantics { selected = order == state.sort.order },
                     trailingIcon = {
-                        if (order == state.sort) {
+                        if (order == state.sort.order) {
                             Icon(
-                                painterResource(R.drawable.ic_check),
-                                contentDescription = null,
+                                painterResource(if (state.sort.ascending) R.drawable.ic_up else R.drawable.ic_down),
+                                contentDescription = stringResource(if (state.sort.ascending) R.string.sort_ascending else R.string.sort_descending),
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }
