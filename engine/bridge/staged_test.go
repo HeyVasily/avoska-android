@@ -245,14 +245,7 @@ func TestDiscardKeepsEmptyStageWhileJobOwnsIt(t *testing.T) {
 	id := protocol.EmptyDeviceID
 	cfg := config.Wrap(filepath.Join(home, "config.xml"), config.New(id), id, events.NoopLogger)
 	job := &downloadJob{stage: stage, done: make(chan struct{}), parts: make(map[string]bool)}
-	mu.Lock()
-	instance = &running{cfg: cfg, homeDir: home, job: job}
-	mu.Unlock()
-	t.Cleanup(func() {
-		mu.Lock()
-		instance = nil
-		mu.Unlock()
-	})
+	setInstance(t, &running{cfg: cfg, homeDir: home, job: job})
 
 	discardStaged(t, target, "f", nil, true)
 	if _, err := os.Stat(stage); err != nil {

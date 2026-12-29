@@ -75,6 +75,17 @@ class CasesTest(unittest.TestCase):
                         scenario.ui.nodes = [NODE]
                         case()
 
+    def test_a_failed_look_at_the_keyboard_is_repeated(self):
+        for looks, presses in (([None, True, False], 1), ([None, False, False], 0), ([True, True, False], 1)):
+            with self.subTest(looks), tempfile.TemporaryDirectory() as directory:
+                scenario = self.scenario(Path(directory))
+                scenario.wait.side_effect = lambda seconds, description, observer: scenario.waits.wait(seconds, description, observer)
+                scenario.observe_text.side_effect = looks
+                cases = BackupCases.__new__(BackupCases)
+                cases.s, cases.ui = scenario, scenario.ui
+                cases.hide_keyboard()
+                self.assertEqual(scenario.ui.key.call_count, presses)
+
     def test_playback_refuses_the_backup_part(self):
         with tempfile.TemporaryDirectory() as directory:
             scenario = self.scenario(Path(directory))

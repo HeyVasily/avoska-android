@@ -123,10 +123,23 @@ func decodeList(l *IndexList) (map[string]listEntry, int, error) {
 	}
 }
 
-func TestListPages(t *testing.T) {
+// setInstance replaces the instance until the test ends. It takes the lock, because the watch of
+// an instance an earlier test stopped may still read it.
+func setInstance(t *testing.T, r *running) {
+	t.Helper()
+	mu.Lock()
 	previous := instance
-	t.Cleanup(func() { instance = previous })
-	instance = &running{}
+	instance = r
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		instance = previous
+		mu.Unlock()
+	})
+}
+
+func TestListPages(t *testing.T) {
+	setInstance(t, &running{})
 	want := map[string]listEntry{}
 	l := &IndexList{owner: instance}
 	for i := range 20_000 {
@@ -139,7 +152,7 @@ func TestListPages(t *testing.T) {
 	}
 
 	l = &IndexList{owner: instance, entries: []listEntry{{name: "a"}}}
-	instance = &running{} // a new session began
+	setInstance(t, &running{}) // a new session began
 	if _, err := l.Next(); !errors.Is(err, errStopped) {
 		t.Fatalf("a page after a restart: %v", err)
 	}
@@ -147,9 +160,7 @@ func TestListPages(t *testing.T) {
 
 // The app's IndexPagesTest reads the same bytes.
 func TestListPageFormat(t *testing.T) {
-	previous := instance
-	t.Cleanup(func() { instance = previous })
-	instance = &running{}
+	setInstance(t, &running{})
 	l := &IndexList{owner: instance, entries: []listEntry{
 		{name: "é", directory: true, modMillis: -1}, {name: "é/a.txt", size: 300, modMillis: 1_700_000_000_123}, {name: "é/è", size: 0},
 	}}
