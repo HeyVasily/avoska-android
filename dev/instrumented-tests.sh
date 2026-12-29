@@ -120,13 +120,14 @@ RUNNER="$PKG.test/androidx.test.runner.AndroidJUnitRunner"
 UIDT_FIXTURE=app.avoska.transfer.UidtIndexFixture
 UIDT_JOB_TEST=app.avoska.transfer.SyncJobTest
 UIDT_HOME_TEST=app.avoska.transfer.SyncThenHomeTest
+UIDT_AUTOMATIC_TEST=app.avoska.transfer.AutomaticSyncThenHomeTest
 # BackgroundScheduleTest replaces the process's WorkManager with WorkManager's test implementation.
 SCHEDULE_TEST=app.avoska.transfer.BackgroundScheduleTest
 # SettingsBackupAgentTest writes the app's stores, so no engine of a test may run in its process.
 BACKUP_TEST=app.avoska.backup.SettingsBackupAgentTest
 # QrScannerCameraTest needs the camera permission and a camera that shows the test code.
 SCANNER_TEST=app.avoska.ui.QrScannerCameraTest
-SEPARATE="$BACKUP_TEST,$SCANNER_TEST,app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest,$SCHEDULE_TEST,$UIDT_FIXTURE,$UIDT_JOB_TEST,$UIDT_HOME_TEST"
+SEPARATE="$BACKUP_TEST,$SCANNER_TEST,app.avoska.engine.EngineDatabaseTest,app.avoska.engine.GoCrashTest,app.avoska.transfer.BackgroundSyncTest,$SCHEDULE_TEST,$UIDT_FIXTURE,$UIDT_JOB_TEST,$UIDT_HOME_TEST,$UIDT_AUTOMATIC_TEST"
 # instrument <seconds> <output> <arguments>: one am instrument run, shown line by line and kept in
 # the output file. A run past its limit hangs: the script ends there, so its logs are still saved.
 instrument() {
@@ -176,6 +177,7 @@ uidt_tests() {
 }
 uidt_tests "$UIDT_JOB_TEST" job
 uidt_tests "$UIDT_HOME_TEST" home
+uidt_tests "$UIDT_AUTOMATIC_TEST" automatic
 
 # check_crashes <when> <name>: fails on an app crash in the crash log since the interval's marker,
 # or when the marker is gone; then clears the log and starts the next interval.
