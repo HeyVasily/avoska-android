@@ -4,6 +4,7 @@ import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
+import android.os.PersistableBundle
 import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -38,6 +39,8 @@ internal class AndroidTransferHost(
     private val updateNetwork: () -> NetworkLevel,
     /** Whether an automatic run has a deletion to send. */
     private val deletionWaits: () -> Boolean = { false },
+    /** Whether the app is on screen: only then Android accepts a user-initiated job. */
+    private val visible: () -> Boolean = { false },
     private val requestNotificationPermission: () -> Unit = {},
 ) : TransferHost {
     private val context = context.applicationContext
@@ -92,10 +95,33 @@ internal class AndroidTransferHost(
         )
     }
 
-    /** The app's offer comes after each list refresh: a run that is there stays, also one that waits to retry. */
+    /**
+     * The app's offer comes after each list refresh: a run that is there stays, also one that waits
+     * to retry. From the open app it is a user-initiated job, which goes on after the app is left.
+     */
     override fun enqueueUpdate() {
         requestNotificationPermission()
+        val waits = jobs.getPendingJob(UpdateJobService.JOB_ID) != null
+        if (waits && !UpdateJobService.gaveWay) return
+        if (scheduleUpdateJob() || waits) return
         enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.KEEP)
+    }
+
+    /**
+     * Installs the automatic run as a user-initiated job in the place of the app's WorkManager run.
+     * False with the app off screen or when Android refuses: WorkManager then takes the run.
+     */
+    private fun scheduleUpdateJob(): Boolean = synchronized(this) {
+        if (!visible() || !installUpdateJob()) return false
+        work.cancelUniqueWork(UPDATES)
+        true
+    }
+
+    private fun installUpdateJob(): Boolean = try {
+        jobs.schedule(buildUpdateJob(context, updateNetwork())) == JobScheduler.RESULT_SUCCESS
+    } catch (e: RuntimeException) {
+        DiagnosticLog.error("scheduling an automatic sync", e)
+        false
     }
 
     /**
@@ -122,7 +148,8 @@ internal class AndroidTransferHost(
         accepted
     }
 
-    override fun resumeUpdate(): Boolean = enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.REPLACE)
+    override fun resumeUpdate(): Boolean =
+        scheduleUpdateJob() || enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.REPLACE)
 
     /**
      * Whether this process installed the working run [id] for the network it needs now, and a
@@ -144,10 +171,12 @@ internal class AndroidTransferHost(
     /**
      * Puts [next] in the place of the working run [id], which WorkManager cancels and forgets in the
      * same step. A run that Stop, the switch, a changed setting or Resume replaced meanwhile starts
-     * nothing. Call it off the main thread.
+     * nothing. With the app on screen its own run goes on as a user-initiated job. Call it off the
+     * main thread.
      */
     fun replace(id: UUID, next: UpdateRun): Boolean = synchronized(this) {
-        isCurrent(id, next.tier) && enqueue(next, ExistingWorkPolicy.REPLACE)
+        isCurrent(id, next.tier) &&
+            ((next.tier == UpdateTier.AUTOMATIC && scheduleUpdateJob()) || enqueue(next, ExistingWorkPolicy.REPLACE))
     }
 
     /** Whether the run [id] still holds its chain. Once another run takes its place, the second try is that one's. */
@@ -161,11 +190,20 @@ internal class AndroidTransferHost(
      */
     fun runAgain(id: UUID, run: UpdateRun): Boolean = synchronized(this) {
         if (!isCurrent(id, run.tier)) return false
+        armAgain(run)
+        true
+    }
+
+    /** As [runAgain] for the ended user-initiated job, or [forgetAgain] with no [run]. Call it off the main thread. */
+    fun secondTry(run: UpdateRun?): Unit = synchronized(this) {
+        if (run == null) work.cancelUniqueWork(UpdateTier.AUTOMATIC.again) else armAgain(run)
+    }
+
+    private fun armAgain(run: UpdateRun) {
         val again = OneTimeWorkRequestBuilder<BackgroundWorker>()
             .setInitialDelay(Transfers.FRUITLESS_MILLIS, TimeUnit.MILLISECONDS)
             .apply { run.copy(setAside = emptySet(), again = true).tags.forEach(::addTag) }
         work.enqueueUniqueWork(run.tier.again, ExistingWorkPolicy.REPLACE, again.build()).result.get()
-        true
     }
 
     /** The run [id] ended and needs no second try. */
@@ -180,6 +218,7 @@ internal class AndroidTransferHost(
     }
 
     private fun cancelUpdates() = synchronized(this) {
+        jobs.cancel(UpdateJobService.JOB_ID)
         UpdateTier.entries.flatMap { listOf(it.chain, it.again) }.distinct().forEach(work::cancelUniqueWork)
     }
 
@@ -189,6 +228,11 @@ internal class AndroidTransferHost(
      */
     fun refreshUpdateNetwork(): Unit = synchronized(this) {
         val changes = updateNetwork()
+        val job = jobs.getPendingJob(UpdateJobService.JOB_ID)
+        if (job != null && job.extras.getString(SYNC_CONSTRAINT) != changes.name && !scheduleUpdateJob()) {
+            jobs.cancel(UpdateJobService.JOB_ID)
+            enqueue(UpdateRun(UpdateTier.AUTOMATIC), ExistingWorkPolicy.KEEP)
+        }
         for (chain in UpdateTier.entries.map { it.chain }.distinct()) {
             val outdated = work.getWorkInfosForUniqueWork(chain).get()
                 .firstOrNull { !it.state.isFinished && UpdateRun.of(it.tags).network(changes).tag !in it.tags } ?: continue
@@ -290,4 +334,12 @@ internal fun buildTransferJob(
             putString(SYNC_CONSTRAINT, network.name)
             if (attempt != null) putString(DOWNLOAD_ATTEMPT, attempt)
         })
+        .build()
+
+/** The job of the automatic run that the open app offers; it waits for [network], the Changes level's. */
+internal fun buildUpdateJob(context: Context, network: NetworkLevel): JobInfo =
+    JobInfo.Builder(UpdateJobService.JOB_ID, ComponentName(context, UpdateJobService::class.java))
+        .setUserInitiated(true)
+        .setRequiredNetwork(transferNetworkRequest(network))
+        .setExtras(PersistableBundle().apply { putString(SYNC_CONSTRAINT, network.name) })
         .build()

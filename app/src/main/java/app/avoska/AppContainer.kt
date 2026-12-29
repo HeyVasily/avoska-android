@@ -8,6 +8,7 @@ import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.avoska.backup.BackupRecord
@@ -166,6 +167,7 @@ class AppContainer(context: Context, demo: Boolean) {
     internal val background = if (demo) null else BackgroundState(context)
     private val host = if (demo) null else AndroidTransferHost(
         context, ::updateNetwork, ::deletionWaits,
+        visible = { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
     ) {
         context.mainExecutor.execute { requestNotificationPermission() }
     }
@@ -355,6 +357,9 @@ class AppContainer(context: Context, demo: Boolean) {
      * process dies. False when that is not allowed or another run took its place.
      */
     internal fun runAgain(id: UUID, run: UpdateRun): Boolean = updateAllowed(run.tier) && host?.runAgain(id, run) == true
+
+    /** Arms the second try of the ended user-initiated job as [run], or drops it with none. */
+    internal fun secondTry(run: UpdateRun?) { host?.secondTry(run) }
 
     internal fun forgetAgain(id: UUID, tier: UpdateTier) { host?.forgetAgain(id, tier) }
 
