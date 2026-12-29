@@ -226,7 +226,15 @@ class BackupCases:
         return self.s.observe_text("dumpsys input_method", lambda out: "mInputShown=true" in out)
 
     def hide_keyboard(self):
-        if self.keyboard_shown() is True:
+        # A look that fails, as when ADB reconnects, says nothing about the keyboard: look again.
+        seen = []
+
+        def answered():
+            seen[:] = [self.keyboard_shown()]
+            return None if seen[0] is None else True
+
+        self.s.wait(15, "the phone says whether the keyboard shows", answered)
+        if seen == [True]:
             self.ui.key("BACK")
         self.s.wait(15, "the keyboard is closed", negate(self.keyboard_shown))
 
