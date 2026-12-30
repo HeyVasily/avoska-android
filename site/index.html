@@ -156,12 +156,71 @@ footer nav { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; }
   .facts div { border-bottom: 0; padding: 12px 0 0; }
   .fit { grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); margin: 36px 0 0; padding: 0; overflow: visible; }
 }
+/* The button for the theme: a sun in the light theme, a moon in the dark one. */
+.theme { position: absolute; display: grid; flex: none; place-items: center; width: 40px; height: 40px; padding: 0;
+  border: 0; border-radius: 50%; background: none; color: inherit; cursor: pointer; }
+.theme:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.theme:focus-visible { outline: 2px solid currentColor; }
+.theme svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.theme span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.theme .moon { display: none; }
+@media (prefers-color-scheme: dark) {
+  .theme .moon { display: block; }
+  .theme .sun { display: none; }
+}
+.hero .wrap { position: relative; }
+.wrap > .theme { top: -8px; right: 10px; }
+@media (min-width: 860px) { .wrap > .theme { top: -30px; } }
 </style>
+<script>
+// The theme follows the system until the visitor picks the other one; picking the theme of the system again forgets the choice.
+(function () {
+  var system = matchMedia("(prefers-color-scheme: dark)"), chosen = null, original = new Map();
+  try { chosen = localStorage.getItem("theme"); } catch (e) {}
+  if (chosen !== "light" && chosen !== "dark") chosen = null;
+  function shown() { return chosen || (system.matches ? "dark" : "light"); }
+  // The media query of a style rule, a picture or a meta element, answered by the choice instead of the system.
+  function answer(owner, media, put) {
+    if (!original.has(owner)) original.set(owner, media);
+    media = original.get(owner);
+    if (!/prefers-color-scheme/.test(media)) return;
+    put(!chosen ? media : media.replace(/\(prefers-color-scheme:\s*(\w+)\)/g, function (all, theme) {
+      return theme === chosen ? "(min-width: 0px)" : "(max-width: 0px)";
+    }));
+  }
+  function paint() {
+    document.documentElement.style.colorScheme = chosen || "";
+    [].forEach.call(document.styleSheets, function (sheet) {
+      [].forEach.call(sheet.cssRules, function (rule) {
+        if (rule.media) answer(rule, rule.media.mediaText, function (media) { rule.media.mediaText = media; });
+      });
+    });
+    document.querySelectorAll("source[media], meta[media]").forEach(function (element) {
+      answer(element, element.media, function (media) { if (element.media !== media) element.media = media; });
+    });
+  }
+  paint();
+  document.addEventListener("DOMContentLoaded", function () {
+    paint();
+    var button = document.querySelector(".theme");
+    function name() { button.title = button.innerText.trim(); }
+    button.addEventListener("mouseenter", name);
+    button.addEventListener("click", function () {
+      var next = shown() === "dark" ? "light" : "dark";
+      chosen = next === (system.matches ? "dark" : "light") ? null : next;
+      try { if (chosen) localStorage.setItem("theme", chosen); else localStorage.removeItem("theme"); } catch (e) {}
+      paint();
+      name();
+    });
+  });
+})();
+</script>
 </head>
 <body>
 
 <header class="hero">
   <div class="wrap">
+    <button class="theme" type="button"><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><span class="sun">Switch to the dark theme</span><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/></svg><span class="moon">Switch to the light theme</span></button>
     <div class="text">
       <div class="brand"><img src="img/avoska-logo.svg" alt="">Avoska</div>
       <p class="eyebrow">A Syncthing app for Android</p>
